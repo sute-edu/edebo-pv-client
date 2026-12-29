@@ -1,329 +1,114 @@
-import { supabase } from './supabase-client.js';
+/* Тема «ЄДЕБО Клієнт» */
 
-/** Бюрократичні UI-компоненти. */
-export function escapeHtml(value) {
-  return String(value ?? '').replace(/[&<>"']/g, c =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-}
+{ box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+html, body { height: 100%; }
+body { display: flex; flex-direction: column; overflow: hidden; background: #f5f5f5; color: #333333;
+font: 12px/1.4 Roboto, Arial, Tahoma, sans-serif; }
+button, input, select { font: inherit; color: inherit; }
 
-function el(className, html = '') {
-  const node = document.createElement('div');
-  node.className = className;
-  node.innerHTML = html;
-  return node;
-}
+/* Шапка */
+.header { flex: 0 0 40px; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: #fff;
+border-bottom: 1px solid #e0e0e0; white-space: nowrap; }
+.app-title { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.spacer { flex: 1; }
+.icon-btn { border: 0; background: none; font-size: 16px; cursor: pointer; padding: 2px 6px; }
+.db-status { color: #9e9e9e; margin-right: 12px; }
+.db-status.online { color: #0097a7; }
+.db-status.offline { color: #d32f2f; }
+.user { font-weight: 500; }
 
-/** steps: [{ label, count }]; activeStep: індекс. */
-export function renderStepper(steps, activeStep, onStepClick) {
-  const node = el('stepper', steps.map((s, i) => `
-    <button type="button" class="step ${i === activeStep ? 'active' : ''}" data-i="${i}">
-      <b>${i + 1}</b>${escapeHtml(s.label)} (${s.count})
-    </button>`).join('<span class="step-line"></span>'));
-  node.addEventListener('click', e => {
-    const step = e.target.closest('.step');
-    if (step) onStepClick?.(Number(step.dataset.i));
-  });
-  return node;
-}
+/* Меню (збережено логіку згортання при переходах, стиль з першого варіанту) */
+.layout { flex: 1; display: flex; min-height: 0; }
+.sidebar { flex: 0 0 270px; overflow-y: auto; background: #fff; border-right: 1px solid #e0e0e0; }
+.sidebar.collapsed { display: none; }
+.section-head { display: flex; justify-content: space-between; width: 100%; padding: 7px 10px; border: 0;
+border-bottom: 1px solid #e0e0e0; background: #fff; text-align: left; font-weight: 500; cursor: pointer; }
+.section ul { display: none; list-style: none; border-bottom: 1px solid #e0e0e0; }
+.section.open ul { display: block; }
+.section a { display: block; padding: 4px 10px 4px 22px; color: #0097a7; text-decoration: underline; }
+.section a:hover, .section a.active { background: #c8edf3; }
+.section a.active { font-weight: 700; }
 
-document.addEventListener('click', e => {
-  document.querySelectorAll('.menu').forEach(menu => {
-    if (!menu.parentElement.contains(e.target)) menu.hidden = true;
-  });
-});
+/* Робоча область */
+.workspace { flex: 1; min-width: 0; overflow: auto; }
+.page-title { padding: 8px 10px; font-size: 14px; font-weight: 500; }
 
-/**
- * columns: [{ key, label, render?(row) }]  (render повертає безпечний HTML)
- * actions: [{ label, min = 0, max = Infinity, onClick(selectedRows) }]
- */
-export function renderEdeboTable({ title, columns, rows, actions = [], onRowSelect,
-  hideInactive = true, onToggleInactive }) {
-  const selected = new Set();
-  const node = el('block', `
-    <div class="block-head">
-      <h3>${escapeHtml(title)}</h3>
-      <label><input type="checkbox" class="hide-inactive" ${hideInactive ? 'checked' : ''}> Приховати недіючі записи</label>
-      <div class="actions">
-        <button type="button" class="btn-actions">Активні дії ⋮</button>
-        <div class="menu" hidden>${actions.map((a, i) =>
-          `<button type="button" data-a="${i}">${escapeHtml(a.label)}</button>`).join('')}</div>
-      </div>
-    </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th class="check-col"><input type="checkbox" class="check-all" aria-label="Вибрати всі"></th>
-        ${columns.map(c => `<th>${escapeHtml(c.label)}</th>`).join('')}</tr></thead>
-      <tbody></tbody>
-    </table></div>`);
+/* Степпер */
+.stepper { display: flex; align-items: center; padding: 8px 10px; background: #fff; border: 1px solid #e0e0e0; overflow-x: auto; }
+.step { display: flex; align-items: center; gap: 6px; border: 0; background: none; cursor: pointer; white-space: nowrap; color: #616161; }
+.step b { width: 20px; height: 20px; border-radius: 50%; background: #9e9e9e; color: #fff; display: inline-flex;
+align-items: center; justify-content: center; font-weight: 500; }
+.step.active { color: #333; font-weight: 500; }
+.step.active b { background: #00bcd4; }
+.step-line { flex: 1; min-width: 20px; height: 1px; margin: 0 8px; background: #bdbdbd; }
 
-  const tbody = node.querySelector('tbody');
-  const menu = node.querySelector('.menu');
-  const checkAll = node.querySelector('.check-all');
-  const isRowInactive = row => row.is_blocked === true || row.active === false;
-  const visible = () => rows.map((row, i) => ({ row, i }))
-    .filter(x => !node.querySelector('.hide-inactive').checked || !isRowInactive(x.row));
+/* Таблиця реєстру */
+.block { background: #fff; border: 1px solid #e0e0e0; margin-top: 4px; }
+.block-head { display: flex; align-items: center; gap: 12px; padding: 4px 8px; border-bottom: 1px solid #e0e0e0; }
+.block-head h3 { flex: 1; font-size: 13px; font-weight: 500; }
+.block-head label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+.table-wrap { overflow-x: auto; min-height: 200px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { border: 1px solid #e0e0e0; padding: 3px 8px; text-align: left; height: 26px; }
+th { color: #616161; font-weight: 500; }
+.check-col { width: 32px; text-align: center; }
+tbody tr:nth-child(even) { background: #c8edf3; }
+tbody tr.selected { background: #fff59d; }
+tr.inactive td { color: #9e9e9e; }
+input[type="checkbox"] { appearance: none; width: 14px; height: 14px; border: 2px solid #757575; background: #fff;
+cursor: pointer; vertical-align: middle; }
+input[type="checkbox"]:checked { border-color: #00bcd4; background: #00bcd4; }
+input[type="checkbox"]:checked::after { content: "✓"; display: block; color: #fff; font-size: 11px; line-height: 10px; text-align: center; }
+.status-icon { display: inline-block; width: 15px; height: 15px; margin-right: 5px; border-radius: 50%; background: #00bcd4;
+color: #fff; font-size: 10px; line-height: 15px; text-align: center; }
+.status-icon.off { background: #bdbdbd; }
 
-  function refresh() {
-    menu.querySelectorAll('button').forEach(button => {
-      const { min = 0, max = Infinity } = actions[button.dataset.a];
-      button.disabled = selected.size < min || selected.size > max;
-    });
-    checkAll.checked = selected.size > 0 && selected.size === visible().length;
-    onRowSelect?.([...selected].map(i => rows[i]));
-  }
+/* Кнопки та контекстне меню */
+.btn, .btn-actions { border: 0; border-radius: 2px; padding: 6px 14px; cursor: pointer; text-transform: uppercase;
+font-weight: 500; font-size: 12px; letter-spacing: 0.5px; }
+.btn { background: #00bcd4; color: #fff; }
+.btn.secondary { background: #00acc1; }
+.btn:disabled { background: #e0e0e0; color: #9e9e9e; cursor: default; }
+.btn-actions { background: none; color: #0097a7; }
+.actions { position: relative; }
+.menu { position: absolute; right: 0; top: 100%; z-index: 5; min-width: 220px; background: #fff; border: 1px solid #bdbdbd; }
+.menu[hidden] { display: none; }
+.menu button { display: block; width: 100%; padding: 7px 12px; border: 0; background: #fff; text-align: left; cursor: pointer; color: #333333; }
+.menu button:hover:enabled { background: #f5f5f5; }
+.menu button:disabled { color: #bdbdbd; cursor: default; }
 
-  function draw() {
-    selected.clear();
-    const list = visible();
-    tbody.innerHTML = list.map(({ row, i }) => `
-      <tr class="${isRowInactive(row) ? 'inactive' : ''}" data-i="${i}">
-        <td class="check-col"><input type="checkbox" aria-label="Вибрати рядок"></td>
-        ${columns.map(c => `<td>${c.render ? c.render(row) : escapeHtml(row[c.key])}</td>`).join('')}
-      </tr>`).join('') || `<tr><td colspan="${columns.length + 1}">Записи відсутні</td></tr>`;
-    refresh();
-  }
+/* Модальні вікна */
+.overlay { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.4); }
+.modal { width: 460px; max-width: 95vw; max-height: 90vh; overflow: auto; background: #fff; }
+.modal-head { padding: 12px 16px; background: #00bcd4; color: #fff; font-size: 14px; font-weight: 500; }
+.modal-body { padding: 14px 16px; }
+.modal-foot { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 16px; }
+.field { display: block; margin-bottom: 12px; color: #616161; }
+.field input, .field select { display: block; width: 100%; padding: 4px 0; border: 0; border-bottom: 1px solid #9e9e9e;
+background: #fff; color: #333; outline: 0; }
+.field input:focus, .field select:focus { border-bottom: 2px solid #00bcd4; }
+.error { color: #d32f2f; min-height: 16px; }
 
-  function mark(tr, on) {
-    tr.classList.toggle('selected', on);
-    tr.querySelector('input').checked = on;
-    selected[on ? 'add' : 'delete'](Number(tr.dataset.i));
-  }
-
-  node.addEventListener('change', e => {
-    if (e.target === checkAll) {
-      tbody.querySelectorAll('tr[data-i]').forEach(tr => mark(tr, checkAll.checked));
-      refresh();
-    } else if (e.target.classList.contains('hide-inactive')) {
-      onToggleInactive?.(e.target.checked);
-      draw();
-    } else {
-      mark(e.target.closest('tr'), e.target.checked);
-      refresh();
-    }
-  });
-
-  node.querySelector('.btn-actions').addEventListener('click', () => { menu.hidden = !menu.hidden; });
-  menu.addEventListener('click', e => {
-    const button = e.target.closest('button');
-    if (!button || button.disabled) return;
-    menu.hidden = true;
-    actions[button.dataset.a].onClick?.([...selected].map(i => rows[i]));
-  });
-
-  draw();
-  return node;
-}
-
-export function closeModals() {
-  document.querySelectorAll('.overlay').forEach(o => o.remove());
-}
-
-document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
-
-/** onPrimaryClick(modal): поверніть false, щоб не закривати вікно. */
-export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ', onPrimaryClick, wide = false }) {
-  closeModals();
-  const overlay = el('overlay', `
-    <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
-      <div class="modal-head">${escapeHtml(title)}</div>
-      <div class="modal-body">${bodyHtml}</div>
-      <div class="modal-foot">
-        <button type="button" class="btn primary">${escapeHtml(primaryBtnText)}</button>
-        <button type="button" class="btn secondary">ВІДМІНИТИ</button>
-      </div>
-    </div>`);
-  const primary = overlay.querySelector('.primary');
-  primary.addEventListener('click', async () => {
-    primary.disabled = true;
-    try {
-      const result = await onPrimaryClick?.(overlay);
-      if (result !== false) overlay.remove();
-    } catch (err) {
-      alert(`Помилка: ${err.message}`);
-    } finally {
-      primary.disabled = false;
-    }
-  });
-  overlay.querySelector('.secondary').addEventListener('click', () => overlay.remove());
-  document.body.append(overlay);
-  overlay.querySelector('input, select, button')?.focus();
-  return overlay;
-}
-
-/** ІМІТАЦІЯ підпису: файл і пароль не читаються та нікуди не передаються. */
-export function openKepModal(onSuccessCallback) {
-  return openModal({
-    title: 'Параметри підпису КЕП',
-    primaryBtnText: 'ПРИЙНЯТИ',
-    bodyHtml: `
-      <label class="field">АЦСК / КНЕДП
-        <select name="provider">
-          <option value="">— оберіть зі списку —</option>
-          <option>КНЕДП ДПС</option>
-          <option>КНЕДП «Дія»</option>
-          <option>КНЕДП АТ КБ «ПриватБанк»</option>
-          <option>КНЕДП ТОВ «Центр сертифікації ключів «Україна»</option>
-        </select>
-      </label>
-      <label class="field">Файл ключа (.dat, .pfx, .pk8)<input type="file" name="key" accept=".dat,.pfx,.pk8"></label>
-      <label class="field">Пароль<input type="password" name="password" autocomplete="off"></label>
-      <p>Підписувач: Ісіков Я. А., старший куратор.</p>
-      <p>Демонстраційний режим: не використовуйте справжній ключ і пароль.</p>
-      <p class="error"></p>`,
-    onPrimaryClick(modal) {
-      const field = name => modal.querySelector(`[name="${name}"]`);
-      const file = field('key').files[0];
-      if (!field('provider').value || !file || !field('password').value || !/\.(dat|pfx|pk8)$/i.test(file.name)) {
-        modal.querySelector('.error').textContent = 'Оберіть КНЕДП, файл ключа та введіть пароль.';
-        return false;
-      }
-      const signature = { signer: 'Ісіков Ярослав Андрійович', provider: field('provider').value,
-        signedAt: new Date().toISOString(), simulated: true };
-      field('password').value = '';
-      onSuccessCallback?.(signature);
-      return true;
-    }
-  });
-}
-
-/**
- * Універсальна «Картка фізичної особи» (Базовий компонент для всіх модулів).
- * callbacks: { onEdit(person), onValidateRnokpp(person), onAddPrivilege(person) }
- */
-export async function openPersonCardModal(personId, callbacks = {}) {
-  const [{ data: person, error: pErr }, { data: privs }, { data: apps }, { data: students }] = await Promise.all([
-    supabase.from('physical_persons').select('*').eq('id', personId).single(),
-    supabase.from('privileged_categories').select('*, ref_project_categories(code, short_name, full_description)').eq('person_id', personId),
-    supabase.from('applications').select('*, study_plans(plan_name)').eq('person_id', personId).order('id', { ascending: false }),
-    supabase.from('students_pv').select('*, study_plans(plan_name)').eq('person_id', personId)
-  ]);
-
-  if (pErr || !person) {
-    alert(`Не вдалося завантажити картку особи ID ${personId}: ${pErr?.message || 'Запис не знайдено'}`);
-    return;
-  }
-
-  const rnokppBadge = person.rnokpp_refusal
-    ? '<span class="badge-pending">[ВІДМОВА ВІД РНОКПП]</span>'
-    : person.rnokpp_status === 'ВАЛІДНИЙ'
-      ? '<span class="badge-valid">[ВАЛІДНИЙ]</span>'
-      : person.rnokpp_status === 'НЕ ВАЛІДНИЙ'
-        ? '<span class="badge-invalid">[НЕ ВАЛІДНИЙ]</span>'
-        : '<span class="badge-pending">[НЕ ПЕРЕВІРЯВСЯ]</span>';
-
-  const fullNameUkr = [person.last_name, person.first_name, person.middle_name].filter(Boolean).join(' ');
-  const fullNameEng = [person.last_name_en, person.first_name_en].filter(Boolean).join(' ') || '—';
-
-  const privRows = (privs || []).map(p => `
-    <tr>
-      <td>${escapeHtml(p.ref_project_categories?.code || p.category_code || '—')}</td>
-      <td>${escapeHtml(p.ref_project_categories?.short_name || p.ref_project_categories?.full_description || p.confirm_doc_name || '—')}</td>
-      <td>${escapeHtml(p.confirm_doc_number || '—')}</td>
-      <td>${p.is_confirmed ? '<span class="badge-valid">Підтверджено</span>' : 'Очікує'}</td>
-    </tr>`).join('') || '<tr><td colspan="4">Пільгові категорії відсутні</td></tr>';
-
-  const appRows = (apps || []).map(a => `
-    <tr>
-      <td>${escapeHtml(a.id)}</td>
-      <td>${escapeHtml(a.study_plans?.plan_name || a.study_plan_id || '—')}</td>
-      <td>${escapeHtml(a.funding_source || '—')} / ${escapeHtml(a.study_form || '—')}</td>
-      <td>${escapeHtml(a.enrollment_wave || '—')}</td>
-      <td>${escapeHtml(a.status || '—')}</td>
-    </tr>`).join('') || '<tr><td colspan="5">Заяви на вступ відсутні</td></tr>';
-
-  const studentRows = (students || []).map(s => `
-    <tr>
-      <td>${escapeHtml(s.id)}</td>
-      <td>${escapeHtml(s.group_code || '—')}</td>
-      <td>${escapeHtml(s.study_plans?.plan_name || s.study_plan_id || '—')}</td>
-      <td>${escapeHtml(s.study_start_date || '—')} — ${escapeHtml(s.planned_end_date || '—')}</td>
-      <td>${escapeHtml(s.status || 'Навчається')}</td>
-    </tr>`).join('') || '<tr><td colspan="5">Картки навчання слухача ПВ відсутні</td></tr>';
-
-  const modal = openModal({
-    title: `Картка фізичної особи (ID: ${person.id})`,
-    primaryBtnText: 'ЗАКРИТИ',
-    wide: true,
-    bodyHtml: `
-      <div class="inline-actions">
-        <button type="button" class="btn small" data-action="edit">Редагувати дані</button>
-        <button type="button" class="btn small secondary" data-action="validate">Перевірити РНОКПП</button>
-        <button type="button" class="btn small secondary" data-action="privilege">Додати пільгову категорію</button>
-      </div>
-      <div class="card-section">
-        <div class="card-section-title">1. Персональні дані</div>
-        <div class="card-section-body">
-          <table class="kv-table">
-            <tr><th>ПІБ (українською)</th><td><b>${escapeHtml(fullNameUkr)}</b></td></tr>
-            <tr><th>ПІБ (англійською)</th><td>${escapeHtml(fullNameEng)}</td></tr>
-            <tr><th>Дата народження</th><td>${escapeHtml(person.birth_date || '—')}</td></tr>
-            <tr><th>Стать</th><td>${escapeHtml(person.gender || '—')}</td></tr>
-            <tr><th>Громадянство</th><td>${escapeHtml(person.citizenship || 'Україна')}</td></tr>
-            <tr><th>Контактний телефон</th><td>${escapeHtml(person.phone || '—')}</td></tr>
-          </table>
-        </div>
-      </div>
-      <div class="card-section">
-        <div class="card-section-title">2. Ідентифікатори</div>
-        <div class="card-section-body">
-          <table class="kv-table">
-            <tr><th>РНОКПП (ІПН)</th><td>${escapeHtml(person.rnokpp || '—')} ${rnokppBadge}</td></tr>
-            <tr><th>Відмітка про відмову від РНОКПП</th><td>${person.rnokpp_refusal ? 'Так' : 'Ні'}</td></tr>
-            <tr><th>УНЗР</th><td>${escapeHtml(person.unzr || '—')}</td></tr>
-          </table>
-        </div>
-      </div>
-      <div class="card-section">
-        <div class="card-section-title">3. Документи особи</div>
-        <div class="card-section-body">
-          <table class="kv-table">
-            <tr><th>Паспорт / ID-картка</th><td>${escapeHtml(person.id_doc_type || 'Паспорт')} ${escapeHtml(person.id_doc_series || '')} ${escapeHtml(person.id_doc_number || '—')} (видано: ${escapeHtml(person.id_doc_issue_date || '—')}, ${escapeHtml(person.id_doc_issued_by || '—')})</td></tr>
-            <tr><th>Документ про освіту / довідка</th><td>${escapeHtml(person.edu_doc_type || '—')} ${escapeHtml(person.edu_doc_number || '—')}</td></tr>
-          </table>
-        </div>
-      </div>
-      <div class="card-section">
-        <div class="card-section-title">4. Підтверджені пільгові категорії (коди 1–9 за п. 4 Постанови № 1628)</div>
-        <div class="card-section-body">
-          <table><thead><tr><th>Код</th><th>Категорія</th><th>Номер документа</th><th>Статус</th></tr></thead><tbody>${privRows}</tbody></table>
-        </div>
-      </div>
-      <div class="card-section">
-        <div class="card-section-title">5. Історія заяв на вступ</div>
-        <div class="card-section-body">
-          <table><thead><tr><th>ID</th><th>Освітня програма</th><th>Фінансування / Форма</th><th>Хвиля</th><th>Статус</th></tr></thead><tbody>${appRows}</tbody></table>
-        </div>
-      </div>
-      <div class="card-section">
-        <div class="card-section-title">6. Активні картки навчання слухача ПВ</div>
-        <div class="card-section-body">
-          <table><thead><tr><th>ID</th><th>Група</th><th>Освітня програма</th><th>Період</th><th>Статус</th></tr></thead><tbody>${studentRows}</tbody></table>
-        </div>
-      </div>
-    `
-  });
-
-  modal.querySelector('[data-action="edit"]').addEventListener('click', () => {
-    modal.remove();
-    if (callbacks.onEdit) callbacks.onEdit(person);
-  });
-  modal.querySelector('[data-action="validate"]').addEventListener('click', async () => {
-    if (callbacks.onValidateRnokpp) {
-      await callbacks.onValidateRnokpp(person);
-      openPersonCardModal(person.id, callbacks);
-    }
-  });
-  modal.querySelector('[data-action="privilege"]').addEventListener('click', () => {
-    modal.remove();
-    if (callbacks.onAddPrivilege) callbacks.onAddPrivilege(person);
-  });
-}
-
-/** Глобальний делегат кліку на посилання ПІБ особи у будь-якій таблиці */
-export function bindPersonLinks(container, callbacks = {}) {
-  container.addEventListener('click', e => {
-    const link = e.target.closest('.person-link[data-person-id]');
-    if (!link) return;
-    e.preventDefault();
-    openPersonCardModal(link.dataset.personId, callbacks);
-  });
-}
+/* Допоміжні класи для картки особи та пошуку (без змін базової дизайн-системи) */
+.person-link { color: #0277bd; text-decoration: underline; cursor: pointer; background: none; border: 0; padding: 0; text-align: left; font: inherit; }
+.person-link:hover { color: #01579b; }
+.search-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: #fff; border: 1px solid #e0e0e0; margin-top: 4px; }
+.search-bar input { flex: 1; padding: 4px 6px; border: 1px solid #bdbdbd; background: #fff; outline: 0; }
+.search-bar input:focus { border-color: #00bcd4; }
+.modal.wide { width: 820px; }
+.card-section { border: 1px solid #e0e0e0; margin-bottom: 10px; background: #fff; }
+.card-section-title { padding: 4px 8px; background: #f5f5f5; border-bottom: 1px solid #e0e0e0; font-weight: 500; color: #333; }
+.card-section-body { padding: 8px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 14px; }
+.form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 14px; }
+.kv-table { width: 100%; border-collapse: collapse; }
+.kv-table th, .kv-table td { border: 1px solid #e0e0e0; padding: 3px 8px; height: 24px; }
+.kv-table th { width: 32%; background: #fafafa; color: #616161; font-weight: 500; }
+.badge-valid { color: #00796b; font-weight: 700; }
+.badge-invalid { color: #d32f2f; font-weight: 700; }
+.badge-pending { color: #f57c00; font-weight: 700; }
+.inline-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.checkbox-inline { display: flex; align-items: center; gap: 6px; color: #333; margin-bottom: 8px; cursor: pointer; }
+.btn.small { padding: 3px 8px; font-size: 11px; }
+.info-note { padding: 6px 8px; background: #e0f7fa; border: 1px solid #80deea; color: #006064; margin-bottom: 10px; }
+.warn-note { padding: 6px 8px; background: #fff8e1; border: 1px solid #ffe082; color: #8d6e63; margin-bottom: 10px; }
