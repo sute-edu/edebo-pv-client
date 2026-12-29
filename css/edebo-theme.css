@@ -87,3 +87,27 @@ input[type="checkbox"]:checked::after { content: "✓"; display: block; color: #
   background: #fff; color: #333; outline: 0; }
 .field input:focus, .field select:focus { border-bottom: 2px solid #00bcd4; }
 .error { color: #d32f2f; min-height: 16px; }
+
+/* --- ДОДАТКОВІ СТИЛІ ДЛЯ МОДУЛІВ ФО ТА ПРИЙМАЛЬНОЇ КОМІСІЇ --- */
+.person-link { color: #0277bd; text-decoration: underline; cursor: pointer; background: none; border: 0; padding: 0; text-align: left; font: inherit; }
+.person-link:hover { color: #01579b; }
+.search-bar { display: flex; align-items: center; gap: 8px; padding: 6px 8px; background: #fff; border: 1px solid #e0e0e0; margin-top: 4px; }
+.search-bar input { flex: 1; padding: 4px 6px; border: 1px solid #bdbdbd; background: #fff; outline: 0; }
+.search-bar input:focus { border-color: #00bcd4; }
+.modal.wide { width: 820px; }
+.card-section { border: 1px solid #e0e0e0; margin-bottom: 10px; background: #fff; }
+.card-section-title { padding: 4px 8px; background: #f5f5f5; border-bottom: 1px solid #e0e0e0; font-weight: 500; color: #333; }
+.card-section-body { padding: 8px; }
+.form-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 0 14px; }
+.form-grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 14px; }
+.kv-table { width: 100%; border-collapse: collapse; }
+.kv-table th, .kv-table td { border: 1px solid #e0e0e0; padding: 3px 8px; height: 24px; }
+.kv-table th { width: 32%; background: #fafafa; color: #616161; font-weight: 500; }
+.badge-valid { color: #00796b; font-weight: 700; }
+.badge-invalid { color: #d32f2f; font-weight: 700; }
+.badge-pending { color: #f57c00; font-weight: 700; }
+.inline-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.checkbox-inline { display: flex; align-items: center; gap: 6px; color: #333; margin-bottom: 8px; cursor: pointer; }
+.btn.small { padding: 3px 8px; font-size: 11px; }
+.info-note { padding: 6px 8px; background: #e0f7fa; border: 1px solid #80deea; color: #006064; margin-bottom: 10px; }
+.warn-note { padding: 6px 8px; background: #fff8e1; border: 1px solid #ffe082; color: #8d6e63; margin-bottom: 10px; }
