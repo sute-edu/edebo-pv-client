@@ -16,17 +16,20 @@ button, input, select { font: inherit; color: inherit; }
 .db-status.offline { color: #d32f2f; }
 .user { font-weight: 500; }
 
-/* Меню */
+/* Меню (1-в-1 оригінал ЄДЕБО) */
 .layout { flex: 1; display: flex; min-height: 0; }
-.sidebar { flex: 0 0 270px; overflow-y: auto; background: #fff; border-right: 1px solid #e0e0e0; }
+.sidebar { flex: 0 0 270px; overflow-y: auto; background: #fff; border-right: 1px solid #e0e0e0; padding: 6px 0; }
 .sidebar.collapsed { display: none; }
-.section-head { display: flex; justify-content: space-between; width: 100%; padding: 7px 10px; border: 0;
-  border-bottom: 1px solid #e0e0e0; background: #fff; text-align: left; font-weight: 500; cursor: pointer; }
-.section ul { display: none; list-style: none; border-bottom: 1px solid #e0e0e0; }
+.section-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 8px 12px 4px 10px; border: none;
+  background: #fff; text-align: left; font-weight: 700; color: #212121; cursor: pointer; }
+.section-head .arrow { display: inline-block; width: 10px; text-align: center; font-weight: 400; color: #616161; }
+.section ul { display: none; list-style: none; border: none; }
 .section.open ul { display: block; }
-.section a { display: block; padding: 4px 10px 4px 22px; color: #0097a7; text-decoration: underline; }
-.section a:hover, .section a.active { background: #c8edf3; }
-.section a.active { font-weight: 700; }
+.section a { display: block; padding: 5px 12px 5px 24px; color: #616161; text-decoration: none;
+  line-height: 1.35; background: transparent; }
+.section a:hover { color: #212121; background: transparent; }
+.section a.active { color: #0097a7; background: transparent; text-decoration: underline;
+  text-underline-offset: 3px; font-weight: 400; }
 
 /* Робоча область */
 .workspace { flex: 1; min-width: 0; overflow: auto; }
