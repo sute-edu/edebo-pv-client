@@ -83,6 +83,8 @@ export async function renderAdmissionsModule(workspace, route) {
     const langOptions = FOREIGN_LANGUAGES.map(l =>
       `<option value="${l}" ${row?.elective_lang_detail === l ? 'selected' : ''}>${l}</option>`).join('');
 
+    const isContractSelected = !row?.funding_source || row.funding_source.includes('фізичних') || row.funding_source === 'Контракт';
+
     const modal = openModal({
       title: row ? `Редагування заяви (ID: ${row.id})` : 'Створення заяви на вступ (ПВ)',
       primaryBtnText: 'ЗБЕРЕГТИ ЗАЯВУ',
@@ -112,8 +114,8 @@ export async function renderAdmissionsModule(workspace, route) {
           </label>
           <label class="field">Джерело фінансування *
             <select name="funding_source">
-              <option value="Контракт" ${row?.funding_source === 'Контракт' ? 'selected' : ''}>Контракт</option>
-              <option value="Бюджет" ${row?.funding_source === 'Бюджет' ? 'selected' : ''}>Бюджет</option>
+              <option value="Кошти фізичних та/або юридичних осіб" ${isContractSelected ? 'selected' : ''}>Кошти фізичних та/або юридичних осіб</option>
+              <option value="Кошти державного бюджету" ${!isContractSelected ? 'selected' : ''}>Кошти державного бюджету</option>
             </select>
           </label>
           <label class="field">Хвиля зарахування *
@@ -260,7 +262,7 @@ export async function renderAdmissionsModule(workspace, route) {
       title: `Пакетне створення карток слухачів 0 курсу (${validApps.length} осіб)`,
       primaryBtnText: 'СТВОРИТИ КАРТКИ',
       bodyHtml: `
-        <div class="info-note">Буде створено карток в <b>students_pv</b>: ${validApps.length}. Для категорій 1–4 на денній формі за кошти фізосіб (Контракт) автоматично генерується запис гранту в <b>grants_finances</b>.</div>
+        <div class="info-note">Буде створено карток в <b>students_pv</b>: ${validApps.length}. Для категорій 1–4 на денній формі за кошти фізичних та/або юридичних осіб автоматично генерується запис гранту в <b>grants_finances</b>.</div>
         <label class="field">Код навчальної групи *<input name="group_code" placeholder="ПВ-2026-1"></label>
         <label class="field">Дата старту навчання *<input type="date" name="study_start_date"></label>
         <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date"></label>
@@ -297,7 +299,7 @@ export async function renderAdmissionsModule(workspace, route) {
           createdStudents++;
 
           const catCode = Number(app.category_code);
-          if (catCode >= 1 && catCode <= 4 && app.study_form === 'Денна' && app.funding_source === 'Контракт') {
+          if (catCode >= 1 && catCode <= 4 && app.study_form === 'Денна' && app.funding_source?.includes('фізичних')) {
             const monthlyRate = 3000;
             const totalAmount = monthlyRate * duration_months;
             const aidEligible = catCode === 1 || catCode === 2;
@@ -326,7 +328,7 @@ export async function renderAdmissionsModule(workspace, route) {
 
     const pool = apps.filter(a => {
       if (hideInactive && a.status === 'Відмова') return false;
-      if (route === 'contracts' && a.funding_source !== 'Контракт') return false;
+      if (route === 'contracts' && !a.funding_source?.includes('фізичних')) return false;
       return true;
     });
 
