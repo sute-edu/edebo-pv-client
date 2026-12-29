@@ -21,7 +21,7 @@ const store = new Map(); // демонстраційні записи в пам'
 
 sidebar.innerHTML = MENU.map(([section, items]) => `
   <div class="section">
-    <button type="button" class="section-head" aria-expanded="false"><span>${section}</span><span class="arrow">v</span></button>
+    <button type="button" class="section-head" aria-expanded="false"><span class="arrow">v</span><span>${section}</span></button>
     <ul>${items.map(([hash, label]) => `<li><a href="#${hash}">${label}</a></li>`).join('')}</ul>
   </div>`).join('');
 
@@ -31,9 +31,22 @@ function setOpen(section, open) {
   section.querySelector('.section-head').setAttribute('aria-expanded', open);
 }
 
+function openOnlySection(targetSection) {
+  sidebar.querySelectorAll('.section').forEach(section => {
+    setOpen(section, section === targetSection);
+  });
+}
+
 sidebar.addEventListener('click', e => {
   const head = e.target.closest('.section-head');
-  if (head) setOpen(head.parentElement, !head.parentElement.classList.contains('open'));
+  if (!head) return;
+  const section = head.parentElement;
+  const willOpen = !section.classList.contains('open');
+  if (willOpen) {
+    openOnlySection(section);
+  } else {
+    setOpen(section, false);
+  }
 });
 document.getElementById('toggle-menu').addEventListener('click', () => sidebar.classList.toggle('collapsed'));
 
@@ -112,8 +125,11 @@ async function router() {
   workspace.replaceChildren();
   sidebar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.hash === `#${route}`));
   const item = MENU.flatMap(([, items]) => items).find(([hash]) => hash === route);
-  if (!item) return;
-  setOpen(sidebar.querySelector('a.active').closest('.section'), true);
+  if (!item) {
+    openOnlySection(null);
+    return;
+  }
+  openOnlySection(sidebar.querySelector('a.active').closest('.section'));
 
   try {
     if (route === 'persons' || route === 'privileged') {
