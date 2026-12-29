@@ -1,5 +1,7 @@
 import { checkConnection } from './supabase-client.js';
 import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, closeModals } from './ui-components.js';
+import { renderPersonsModule } from './module-persons.js';
+import { renderAdmissionsModule } from './module-admissions.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
@@ -104,15 +106,26 @@ function renderPage(route, label) {
   draw();
 }
 
-function router() {
+async function router() {
   closeModals();
   const route = window.location.hash.slice(1);
-  workspace.replaceChildren(); // порожній або невідомий хеш: порожня робоча область
+  workspace.replaceChildren();
   sidebar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.hash === `#${route}`));
   const item = MENU.flatMap(([, items]) => items).find(([hash]) => hash === route);
   if (!item) return;
   setOpen(sidebar.querySelector('a.active').closest('.section'), true);
-  renderPage(...item);
+
+  try {
+    if (route === 'persons' || route === 'privileged') {
+      await renderPersonsModule(workspace, route);
+    } else if (route === 'admissions' || route === 'contracts' || route === 'orders') {
+      await renderAdmissionsModule(workspace, route);
+    } else {
+      renderPage(...item);
+    }
+  } catch (err) {
+    workspace.innerHTML = `<div class="page-title" style="color:#d32f2f;">Помилка завантаження модуля: ${escapeHtml(err.message)}</div>`;
+  }
 }
 
 async function updateDbStatus() {
