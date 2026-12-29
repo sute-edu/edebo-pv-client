@@ -1,3 +1,5 @@
+import { supabase } from './supabase-client.js';
+
 /** Бюрократичні UI-компоненти. */
 export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, c =>
@@ -117,10 +119,10 @@ export function closeModals() {
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModals(); });
 
 /** onPrimaryClick(modal): поверніть false, щоб не закривати вікно. */
-export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ', onPrimaryClick }) {
+export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ', onPrimaryClick, wide = false }) {
   closeModals();
   const overlay = el('overlay', `
-    <div class="modal" role="dialog" aria-modal="true">
+    <div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
       <div class="modal-head">${escapeHtml(title)}</div>
       <div class="modal-body">${bodyHtml}</div>
       <div class="modal-foot">
@@ -142,7 +144,7 @@ export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ'
   });
   overlay.querySelector('.secondary').addEventListener('click', () => overlay.remove());
   document.body.append(overlay);
-  overlay.querySelector('input, select, button').focus();
+  overlay.querySelector('input, select, button')?.focus();
   return overlay;
 }
 
@@ -179,5 +181,148 @@ export function openKepModal(onSuccessCallback) {
       onSuccessCallback?.(signature);
       return true;
     }
+  });
+}
+
+/**
+ * Універсальна «Картка фізичної особи» (Базовий компонент для всіх модулів).
+ * callbacks: { onEdit(person), onValidateRnokpp(person), onAddPrivilege(person) }
+ */
+export async function openPersonCardModal(personId, callbacks = {}) {
+  const [{ data: person, error: pErr }, { data: privs }, { data: apps }, { data: students }] = await Promise.all([
+    supabase.from('physical_persons').select('*').eq('id', personId).single(),
+    supabase.from('privileged_categories').select('*, ref_project_categories(code, name)').eq('person_id', personId),
+    supabase.from('applications').select('*, study_plans(name)').eq('person_id', personId).order('created_at', { ascending: false }),
+    supabase.from('students_pv').select('*, study_plans(name)').eq('person_id', personId)
+  ]);
+
+  if (pErr || !person) {
+    alert(`Не вдалося завантажити картку особи ID ${personId}: ${pErr?.message || 'Запис не знайдено'}`);
+    return;
+  }
+
+  const rnokppBadge = person.rnokpp_refusal
+    ? '<span class="badge-pending">[ВІДМОВА ВІД РНОКПП]</span>'
+    : person.rnokpp_valid === true
+      ? '<span class="badge-valid">[ВАЛІДНИЙ]</span>'
+      : person.rnokpp_valid === false
+        ? '<span class="badge-invalid">[НЕ ВАЛІДНИЙ]</span>'
+        : '<span class="badge-pending">[НЕ ПЕРЕВІРЯВСЯ]</span>';
+
+  const fullNameUkr = [person.last_name, person.first_name, person.middle_name].filter(Boolean).join(' ');
+  const fullNameEng = [person.last_name_en, person.first_name_en].filter(Boolean).join(' ') || '—';
+
+  const privRows = (privs || []).map(p => `
+    <tr>
+      <td>${escapeHtml(p.ref_project_categories?.code || p.category_code || '—')}</td>
+      <td>${escapeHtml(p.ref_project_categories?.name || p.description || '—')}</td>
+      <td>${escapeHtml(p.doc_number || '—')}</td>
+      <td>${p.is_confirmed ? '<span class="badge-valid">Підтверджено</span>' : 'Очікує'}</td>
+    </tr>`).join('') || '<tr><td colspan="4">Пільгові категорії відсутні</td></tr>';
+
+  const appRows = (apps || []).map(a => `
+    <tr>
+      <td>${escapeHtml(a.id)}</td>
+      <td>${escapeHtml(a.study_plans?.name || a.study_plan_id || '—')}</td>
+      <td>${escapeHtml(a.funding_source || '—')} / ${escapeHtml(a.education_form || '—')}</td>
+      <td>${escapeHtml(a.wave || '—')}</td>
+      <td>${escapeHtml(a.status || '—')}</td>
+    </tr>`).join('') || '<tr><td colspan="5">Заяви на вступ відсутні</td></tr>';
+
+  const studentRows = (students || []).map(s => `
+    <tr>
+      <td>${escapeHtml(s.id)}</td>
+      <td>${escapeHtml(s.group_name || '—')}</td>
+      <td>${escapeHtml(s.study_plans?.name || s.study_plan_id || '—')}</td>
+      <td>${escapeHtml(s.start_date || '—')} — ${escapeHtml(s.end_date || '—')}</td>
+      <td>${escapeHtml(s.status || 'Навчається')}</td>
+    </tr>`).join('') || '<tr><td colspan="5">Картки навчання слухача ПВ відсутні</td></tr>';
+
+  const modal = openModal({
+    title: `Картка фізичної особи (ID: ${person.id})`,
+    primaryBtnText: 'ЗАКРИТИ',
+    wide: true,
+    bodyHtml: `
+      <div class="inline-actions">
+        <button type="button" class="btn small" data-action="edit">Редагувати дані</button>
+        <button type="button" class="btn small secondary" data-action="validate">Перевірити РНОКПП</button>
+        <button type="button" class="btn small secondary" data-action="privilege">Додати пільгову категорію</button>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">1. Персональні дані</div>
+        <div class="card-section-body">
+          <table class="kv-table">
+            <tr><th>ПІБ (українською)</th><td><b>${escapeHtml(fullNameUkr)}</b></td></tr>
+            <tr><th>ПІБ (англійською)</th><td>${escapeHtml(fullNameEng)}</td></tr>
+            <tr><th>Дата народження</th><td>${escapeHtml(person.birth_date || '—')}</td></tr>
+            <tr><th>Стать</th><td>${escapeHtml(person.gender || '—')}</td></tr>
+            <tr><th>Громадянство</th><td>${escapeHtml(person.citizenship || 'Україна')}</td></tr>
+            <tr><th>Контактний телефон</th><td>${escapeHtml(person.phone || '—')}</td></tr>
+          </table>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">2. Ідентифікатори</div>
+        <div class="card-section-body">
+          <table class="kv-table">
+            <tr><th>РНОКПП (ІПН)</th><td>${escapeHtml(person.rnokpp || '—')} ${rnokppBadge}</td></tr>
+            <tr><th>Відмітка про відмову від РНОКПП</th><td>${person.rnokpp_refusal ? 'Так' : 'Ні'}</td></tr>
+            <tr><th>УНЗР</th><td>${escapeHtml(person.unzr || '—')}</td></tr>
+          </table>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">3. Документи особи</div>
+        <div class="card-section-body">
+          <table class="kv-table">
+            <tr><th>Паспорт / ID-картка</th><td>${escapeHtml(person.doc_type || 'Паспорт')} ${escapeHtml(person.doc_series || '')} ${escapeHtml(person.doc_number || '—')} (видано: ${escapeHtml(person.doc_issue_date || '—')}, ${escapeHtml(person.doc_issuer || '—')})</td></tr>
+            <tr><th>Документ про освіту / довідка</th><td>${escapeHtml(person.edu_doc_type || '—')} ${escapeHtml(person.edu_doc_number || '—')}</td></tr>
+          </table>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">4. Підтверджені пільгові категорії (коди 1–9 за п. 4 Постанови № 1628)</div>
+        <div class="card-section-body">
+          <table><thead><tr><th>Код</th><th>Категорія</th><th>Номер документа</th><th>Статус</th></tr></thead><tbody>${privRows}</tbody></table>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">5. Історія заяв на вступ</div>
+        <div class="card-section-body">
+          <table><thead><tr><th>ID</th><th>Освітня програма</th><th>Фінансування / Форма</th><th>Хвиля</th><th>Статус</th></tr></thead><tbody>${appRows}</tbody></table>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">6. Активні картки навчання слухача ПВ</div>
+        <div class="card-section-body">
+          <table><thead><tr><th>ID</th><th>Група</th><th>Освітня програма</th><th>Період</th><th>Статус</th></tr></thead><tbody>${studentRows}</tbody></table>
+        </div>
+      </div>
+    `
+  });
+
+  modal.querySelector('[data-action="edit"]').addEventListener('click', () => {
+    modal.remove();
+    if (callbacks.onEdit) callbacks.onEdit(person);
+  });
+  modal.querySelector('[data-action="validate"]').addEventListener('click', async () => {
+    if (callbacks.onValidateRnokpp) {
+      await callbacks.onValidateRnokpp(person);
+      openPersonCardModal(person.id, callbacks);
+    }
+  });
+  modal.querySelector('[data-action="privilege"]').addEventListener('click', () => {
+    modal.remove();
+    if (callbacks.onAddPrivilege) callbacks.onAddPrivilege(person);
+  });
+}
+
+/** Глобальний делегат кліку на посилання ПІБ особи у будь-якій таблиці */
+export function bindPersonLinks(container, callbacks = {}) {
+  container.addEventListener('click', e => {
+    const link = e.target.closest('.person-link[data-person-id]');
+    if (!link) return;
+    e.preventDefault();
+    openPersonCardModal(link.dataset.personId, callbacks);
   });
 }
