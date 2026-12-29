@@ -1,6 +1,5 @@
 import { supabase, insertRow, updateRow } from './supabase-client.js';
 import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, bindPersonLinks } from './ui-components.js';
-import { renderPersonsModule } from './module-persons.js';
 
 const APP_STATUSES = [
   'Усі',
@@ -48,7 +47,7 @@ export async function renderAdmissionsModule(workspace, route) {
       supabase.from('applications').select('*').order('id', { ascending: false }),
       supabase.from('physical_persons').select('*').order('last_name'),
       supabase.from('ref_project_categories').select('*').order('code'),
-      supabase.from('study_plans').select('*').order('name')
+      supabase.from('study_plans').select('*').order('plan_name')
     ]);
     if (aRes.error) throw aRes.error;
     apps = aRes.data || [];
@@ -57,15 +56,15 @@ export async function renderAdmissionsModule(workspace, route) {
     studyPlans = spRes.data || [];
   }
 
-  async function logAudit(action, entityId, details) {
+  async function logAudit(actionType, recordId, newValue, kepUsed = false) {
     try {
       await insertRow('audit_logs', {
-        actor: 'Ісіков Ярослав Андрійович',
-        action,
-        entity_type: 'applications',
-        entity_id: String(entityId),
-        details,
-        created_at: new Date().toISOString()
+        module_name: 'applications',
+        record_id: String(recordId),
+        action_type: actionType,
+        new_value: newValue,
+        user_full_name: 'Ісіков Ярослав Андрійович',
+        kep_signature_used: kepUsed
       });
     } catch {
       // не блокує основну дію
@@ -74,15 +73,15 @@ export async function renderAdmissionsModule(workspace, route) {
 
   function openApplicationModal(row = null) {
     const pOptions = persons.map(p =>
-      `<option value="${escapeHtml(p.id)}" ${row?.person_id === p.id ? 'selected' : ''}>[${p.id}] ${escapeHtml(personName(p))} (${escapeHtml(p.rnokpp || p.doc_number || '')})</option>`).join('');
+      `<option value="${escapeHtml(p.id)}" ${row?.person_id === p.id ? 'selected' : ''}>[${p.id}] ${escapeHtml(personName(p))} (${escapeHtml(p.rnokpp || p.id_doc_number || '')})</option>`).join('');
     const cOptions = categories.map(c =>
-      `<option value="${escapeHtml(c.id)}" ${row?.category_id === c.id ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.name)}</option>`).join('');
+      `<option value="${escapeHtml(c.code)}" ${Number(row?.category_code) === Number(c.code) ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
     const spOptions = studyPlans.map(sp =>
-      `<option value="${escapeHtml(sp.id)}" ${row?.study_plan_id === sp.id ? 'selected' : ''}>${escapeHtml(sp.name)}</option>`).join('');
+      `<option value="${escapeHtml(sp.id)}" ${row?.study_plan_id === sp.id ? 'selected' : ''}>${escapeHtml(sp.plan_name)} (${escapeHtml(sp.duration_months)} міс.)</option>`).join('');
     const subjOptions = FOURTH_SUBJECTS.map(s =>
-      `<option value="${s}" ${row?.fourth_subject === s ? 'selected' : ''}>${s}</option>`).join('');
+      `<option value="${s}" ${row?.elective_subject === s ? 'selected' : ''}>${s}</option>`).join('');
     const langOptions = FOREIGN_LANGUAGES.map(l =>
-      `<option value="${l}" ${row?.foreign_language === l ? 'selected' : ''}>${l}</option>`).join('');
+      `<option value="${l}" ${row?.elective_lang_detail === l ? 'selected' : ''}>${l}</option>`).join('');
 
     const modal = openModal({
       title: row ? `Редагування заяви (ID: ${row.id})` : 'Створення заяви на вступ (ПВ)',
@@ -100,15 +99,15 @@ export async function renderAdmissionsModule(workspace, route) {
             </select>
           </label>
           <label class="field">Категорія учасника проєкту (1–9) *
-            <select name="category_id">${cOptions}</select>
+            <select name="category_code">${cOptions}</select>
           </label>
           <label class="field">Освітня програма *
             <select name="study_plan_id">${spOptions || '<option value="">— програми відсутні —</option>'}</select>
           </label>
           <label class="field">Форма підготовки *
-            <select name="education_form">
-              <option value="Денна" ${row?.education_form === 'Денна' ? 'selected' : ''}>Денна</option>
-              <option value="Дистанційна" ${row?.education_form === 'Дистанційна' ? 'selected' : ''}>Дистанційна</option>
+            <select name="study_form">
+              <option value="Денна" ${row?.study_form === 'Денна' ? 'selected' : ''}>Денна</option>
+              <option value="Дистанційна" ${row?.study_form === 'Дистанційна' ? 'selected' : ''}>Дистанційна</option>
             </select>
           </label>
           <label class="field">Джерело фінансування *
@@ -118,22 +117,22 @@ export async function renderAdmissionsModule(workspace, route) {
             </select>
           </label>
           <label class="field">Хвиля зарахування *
-            <select name="wave">
-              <option value="До 1 грудня" ${row?.wave === 'До 1 грудня' ? 'selected' : ''}>До 1 грудня</option>
-              <option value="До 1 березня" ${row?.wave === 'До 1 березня' ? 'selected' : ''}>До 1 березня</option>
+            <select name="enrollment_wave">
+              <option value="До 1 грудня" ${row?.enrollment_wave === 'До 1 грудня' ? 'selected' : ''}>До 1 грудня</option>
+              <option value="До 1 березня" ${row?.enrollment_wave === 'До 1 березня' ? 'selected' : ''}>До 1 березня</option>
             </select>
           </label>
           <label class="field">4-й предмет на вибір *
-            <select name="fourth_subject">${subjOptions}</select>
+            <select name="elective_subject">${subjOptions}</select>
           </label>
-          <label class="field" id="lang-wrap" style="display:${row?.fourth_subject === 'Іноземна мова' ? 'block' : 'none'};">Конкретна іноземна мова *
-            <select name="foreign_language">${langOptions}</select>
+          <label class="field" id="lang-wrap" style="display:${row?.elective_subject === 'Іноземна мова' ? 'block' : 'none'};">Конкретна іноземна мова *
+            <select name="elective_lang_detail">${langOptions}</select>
           </label>
         </div>
         <label class="checkbox-inline"><input type="checkbox" name="needs_dormitory" ${row?.needs_dormitory ? 'checked' : ''}> Потребує гуртожиток</label>
         <div class="warn-note">
           <label class="checkbox-inline" style="margin:0;">
-            <input type="checkbox" name="p12_confirmed" ${row?.p12_confirmed ? 'checked' : ''}>
+            <input type="checkbox" name="eligibility_checked" ${row?.eligibility_checked ? 'checked' : ''}>
             <b>Підтвердження п. 12 Постанови № 1628:</b> особа раніше не навчалася на ПВ та не здобувала вищу освіту.
           </label>
         </div>
@@ -144,12 +143,12 @@ export async function renderAdmissionsModule(workspace, route) {
         const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
         const errEl = m.querySelector('#app-form-error');
         const person_id = val('person_id');
-        const p12 = m.querySelector('[name="p12_confirmed"]').checked;
-        const fourth_subject = val('fourth_subject');
-        const foreign_language = fourth_subject === 'Іноземна мова' ? val('foreign_language') : null;
+        const eligibility_checked = m.querySelector('[name="eligibility_checked"]').checked;
+        const elective_subject = val('elective_subject');
+        const elective_lang_detail = elective_subject === 'Іноземна мова' ? val('elective_lang_detail') : null;
 
         if (!person_id) { errEl.textContent = 'Оберіть фізичну особу.'; return false; }
-        if (!p12) { errEl.textContent = 'Необхідно підтвердити обмеження за п. 12 Постанови № 1628.'; return false; }
+        if (!eligibility_checked) { errEl.textContent = 'Необхідно підтвердити обмеження за п. 12 Постанови № 1628.'; return false; }
 
         // Автоматична перевірка в БД students_pv
         if (!row) {
@@ -162,17 +161,16 @@ export async function renderAdmissionsModule(workspace, route) {
 
         const payload = {
           person_id: Number(person_id),
-          category_id: Number(val('category_id')) || null,
+          category_code: Number(val('category_code')) || null,
           study_plan_id: Number(val('study_plan_id')) || null,
-          education_form: val('education_form'),
+          study_form: val('study_form'),
           funding_source: val('funding_source'),
-          wave: val('wave'),
-          fourth_subject,
-          foreign_language,
+          enrollment_wave: val('enrollment_wave'),
+          elective_subject,
+          elective_lang_detail,
           needs_dormitory: m.querySelector('[name="needs_dormitory"]').checked,
-          p12_confirmed: true,
-          status: row ? row.status : 'Зареєстровано',
-          active: row ? row.active : true
+          eligibility_checked: true,
+          status: row ? row.status : 'Зареєстровано'
         };
 
         if (row) {
@@ -192,7 +190,7 @@ export async function renderAdmissionsModule(workspace, route) {
       window.location.hash = '#persons';
     });
 
-    const subjSel = modal.querySelector('[name="fourth_subject"]');
+    const subjSel = modal.querySelector('[name="elective_subject"]');
     const langWrap = modal.querySelector('#lang-wrap');
     subjSel.addEventListener('change', () => {
       langWrap.style.display = subjSel.value === 'Іноземна мова' ? 'block' : 'none';
@@ -218,7 +216,7 @@ export async function renderAdmissionsModule(workspace, route) {
         <label class="field">Номер наказу *<input name="order_number" placeholder="Наприклад: 125-ОД"></label>
         <label class="field">Дата наказу *<input type="date" name="order_date"></label>
         <label class="field">Хвиля зарахування *
-          <select name="wave">
+          <select name="enrollment_wave">
             <option value="До 1 грудня">До 1 грудня</option>
             <option value="До 1 березня">До 1 березня</option>
           </select>
@@ -228,7 +226,7 @@ export async function renderAdmissionsModule(workspace, route) {
       onPrimaryClick(m) {
         const order_number = m.querySelector('[name="order_number"]').value.trim();
         const order_date = m.querySelector('[name="order_date"]').value;
-        const wave = m.querySelector('[name="wave"]').value;
+        const enrollment_wave = m.querySelector('[name="enrollment_wave"]').value;
         if (!order_number || !order_date) {
           m.querySelector('.error').textContent = 'Вкажіть номер та дату наказу.';
           return false;
@@ -239,10 +237,10 @@ export async function renderAdmissionsModule(workspace, route) {
               status: 'До наказу',
               order_number,
               order_date,
-              wave
+              enrollment_wave
             });
           }
-          await logAudit('ENROLL_ORDER_KEP', order_number, `Включено ${selected.length} заяв до наказу №${order_number} від ${order_date}. КЕП: ${signature.provider}`);
+          await logAudit('ENROLL_ORDER_KEP', order_number, `Включено ${selected.length} заяв до наказу №${order_number} від ${order_date}. КЕП: ${signature.provider}`, true);
           await loadData();
           draw();
         });
@@ -263,50 +261,58 @@ export async function renderAdmissionsModule(workspace, route) {
       primaryBtnText: 'СТВОРИТИ КАРТКИ',
       bodyHtml: `
         <div class="info-note">Буде створено карток в <b>students_pv</b>: ${validApps.length}. Для категорій 1–4 на денній формі за кошти фізосіб (Контракт) автоматично генерується запис гранту в <b>grants_finances</b>.</div>
-        <label class="field">Назва навчальної групи *<input name="group_name" placeholder="ПВ-2026-1"></label>
-        <label class="field">Дата старту навчання *<input type="date" name="start_date"></label>
-        <label class="field">Дата завершення навчання *<input type="date" name="end_date"></label>
+        <label class="field">Код навчальної групи *<input name="group_code" placeholder="ПВ-2026-1"></label>
+        <label class="field">Дата старту навчання *<input type="date" name="study_start_date"></label>
+        <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date"></label>
         <p class="error"></p>
       `,
       async onPrimaryClick(m) {
-        const group_name = m.querySelector('[name="group_name"]').value.trim();
-        const start_date = m.querySelector('[name="start_date"]').value;
-        const end_date = m.querySelector('[name="end_date"]').value;
-        if (!group_name || !start_date || !end_date) {
-          m.querySelector('.error').textContent = 'Заповніть назву групи та дати навчання.';
+        const group_code = m.querySelector('[name="group_code"]').value.trim();
+        const study_start_date = m.querySelector('[name="study_start_date"]').value;
+        const planned_end_date = m.querySelector('[name="planned_end_date"]').value;
+        if (!group_code || !study_start_date || !planned_end_date) {
+          m.querySelector('.error').textContent = 'Заповніть код групи та дати навчання.';
           return false;
         }
 
         let createdStudents = 0;
         let createdGrants = 0;
         for (const app of validApps) {
+          const sp = studyPlans.find(x => x.id === app.study_plan_id);
+          const duration_months = Number(sp?.duration_months) || 6;
+
           const student = await insertRow('students_pv', {
             person_id: app.person_id,
             application_id: app.id,
             study_plan_id: app.study_plan_id,
-            group_name,
-            start_date,
-            end_date,
-            education_form: app.education_form,
+            category_code: app.category_code,
+            status: 'Навчається',
+            group_code,
+            study_form: app.study_form,
             funding_source: app.funding_source,
-            status: 'Навчається'
+            duration_months,
+            study_start_date,
+            planned_end_date
           });
           createdStudents++;
 
-          const cat = categories.find(c => c.id === app.category_id);
-          const catCode = Number(cat?.code);
-          if (catCode >= 1 && catCode <= 4 && app.education_form === 'Денна' && app.funding_source === 'Контракт') {
+          const catCode = Number(app.category_code);
+          if (catCode >= 1 && catCode <= 4 && app.study_form === 'Денна' && app.funding_source === 'Контракт') {
+            const monthlyRate = 3000;
+            const totalAmount = monthlyRate * duration_months;
+            const aidEligible = catCode === 1 || catCode === 2;
             await insertRow('grants_finances', {
               student_id: student.id,
-              person_id: app.person_id,
-              category_code: catCode,
-              status: 'Очікує сертифікат Дії',
-              created_at: new Date().toISOString()
+              grant_monthly_rate: monthlyRate,
+              grant_total_amount: totalAmount,
+              diia_status: 'Очікує сертифікат Дії',
+              consumer_aid_eligible: aidEligible,
+              consumer_aid_monthly: aidEligible ? 1000 : 0
             });
             createdGrants++;
           }
         }
-        await logAudit('BATCH_CREATE_STUDENTS', group_name, `Створено ${createdStudents} карток слухачів та ${createdGrants} записів грантів.`);
+        await logAudit('BATCH_CREATE_STUDENTS', group_code, `Створено ${createdStudents} карток слухачів та ${createdGrants} записів грантів.`);
         alert(`Успішно створено ${createdStudents} карток слухачів 0 курсу та ${createdGrants} записів грантів (ПФВ).`);
         await loadData();
         draw();
@@ -316,11 +322,10 @@ export async function renderAdmissionsModule(workspace, route) {
 
   function draw() {
     const pMap = new Map(persons.map(p => [p.id, p]));
-    const spMap = new Map(studyPlans.map(sp => [sp.id, sp.name]));
-    const cMap = new Map(categories.map(c => [c.id, c.code]));
+    const spMap = new Map(studyPlans.map(sp => [sp.id, sp.plan_name]));
 
     const pool = apps.filter(a => {
-      if (hideInactive && a.active === false) return false;
+      if (hideInactive && a.status === 'Відмова') return false;
       if (route === 'contracts' && a.funding_source !== 'Контракт') return false;
       return true;
     });
@@ -352,13 +357,13 @@ export async function renderAdmissionsModule(workspace, route) {
           const p = pMap.get(r.person_id);
           return `<button type="button" class="person-link" data-person-id="${escapeHtml(r.person_id)}">${escapeHtml(personName(p))}</button>`;
         }},
-        { key: 'category_id', label: 'Кат.', render: r => escapeHtml(cMap.get(r.category_id) || '—') },
+        { key: 'category_code', label: 'Кат.' },
         { key: 'study_plan_id', label: 'Освітня програма', render: r => escapeHtml(spMap.get(r.study_plan_id) || '—') },
-        { key: 'education_form', label: 'Форма' },
+        { key: 'study_form', label: 'Форма' },
         { key: 'funding_source', label: 'Фінанс.' },
-        { key: 'wave', label: 'Хвиля' },
+        { key: 'enrollment_wave', label: 'Хвиля' },
         { key: 'status', label: 'Статус', render: r =>
-          `<span class="status-icon ${r.active === false ? 'off' : ''}">${r.active === false ? '–' : '✓'}</span>${escapeHtml(r.status)}` }
+          `<span class="status-icon ${r.status === 'Відмова' ? 'off' : ''}">${r.status === 'Відмова' ? '–' : '✓'}</span>${escapeHtml(r.status)}` }
       ],
       rows,
       hideInactive,
