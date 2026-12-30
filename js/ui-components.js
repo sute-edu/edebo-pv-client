@@ -1,15 +1,9 @@
-import { supabase, insertRow, updateRow, deleteRow } from './supabase-client.js';
+import { supabase } from './supabase-client.js';
 
 /** Бюрократичні UI-компоненти. */
 export function escapeHtml(value) {
-  const map = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  };
-  return String(value ?? '').replace(/[&<>"']/g, c => map[c]);
+  return String(value ?? '').replace(/[&<>"']/g, c =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 function el(className, html = '') {
@@ -17,16 +11,6 @@ function el(className, html = '') {
   node.className = className;
   node.innerHTML = html;
   return node;
-}
-
-/** Алгоритмічна перевірка контрольної цифри РНОКПП (ДРФО) */
-export function isValidRnokppCode(code) {
-  if (!/^\d{10}$/.test(code)) return false;
-  const weights = [-1, 5, 7, 9, 4, 6, 10, 5, 7];
-  let sum = 0;
-  for (let i = 0; i < 9; i++) sum += Number(code[i]) * weights[i];
-  const control = ((sum % 11) + 11) % 11 % 10;
-  return control === Number(code[9]);
 }
 
 /** steps: [{ label, count }]; activeStep: індекс. */
@@ -55,35 +39,50 @@ document.addEventListener('click', e => {
 export function renderEdeboTable({ title, columns, rows, actions = [], onRowSelect,
   hideInactive = true, onToggleInactive }) {
   const selected = new Set();
+  let filterText = '';
+
   const node = el('block', `
     <div class="block-head">
-      <h3>${escapeHtml(title)}</h3>
       <label><input type="checkbox" class="hide-inactive" ${hideInactive ? 'checked' : ''}> Приховати недіючі записи</label>
+      <button type="button" class="btn-filter-toggle" title="Швидкий фільтр">⧩</button>
       <div class="actions">
         <button type="button" class="btn-actions">Активні дії ⋮</button>
         <div class="menu" hidden>${actions.map((a, i) =>
           `<button type="button" data-a="${i}">${escapeHtml(a.label)}</button>`).join('')}</div>
       </div>
     </div>
+    <div class="filter-row" hidden>
+      <input type="text" class="quick-filter" placeholder="Швидкий фільтр по таблиці…">
+    </div>
     <div class="table-wrap"><table>
       <thead><tr><th class="check-col"><input type="checkbox" class="check-all" aria-label="Вибрати всі"></th>
-        ${columns.map(c => `<th>${escapeHtml(c.label)}</th>`).join('')}</tr></thead>
+        ${columns.map(c => `<th title="${escapeHtml(c.label)}">${escapeHtml(c.label)}<span class="sort-icon">↕</span></th>`).join('')}</tr></thead>
       <tbody></tbody>
     </table></div>`);
 
   const tbody = node.querySelector('tbody');
   const menu = node.querySelector('.menu');
   const checkAll = node.querySelector('.check-all');
+  const filterBtn = node.querySelector('.btn-filter-toggle');
+  const filterRow = node.querySelector('.filter-row');
+  const filterInput = node.querySelector('.quick-filter');
+
   const isRowInactive = row => row.is_blocked === true || row.active === false;
   const visible = () => rows.map((row, i) => ({ row, i }))
-    .filter(x => !node.querySelector('.hide-inactive').checked || !isRowInactive(x.row));
+    .filter(x => !node.querySelector('.hide-inactive').checked || !isRowInactive(x.row))
+    .filter(x => {
+      if (!filterText) return true;
+      const q = filterText.toLowerCase();
+      return columns.some(c => String(x.row[c.key] ?? '').toLowerCase().includes(q));
+    });
 
   function refresh() {
     menu.querySelectorAll('button').forEach(button => {
       const { min = 0, max = Infinity } = actions[button.dataset.a];
       button.disabled = selected.size < min || selected.size > max;
     });
-    checkAll.checked = selected.size > 0 && selected.size === visible().length;
+    const list = visible();
+    checkAll.checked = selected.size > 0 && selected.size === list.length;
     onRowSelect?.([...selected].map(i => rows[i]));
   }
 
@@ -104,6 +103,16 @@ export function renderEdeboTable({ title, columns, rows, actions = [], onRowSele
     selected[on ? 'add' : 'delete'](Number(tr.dataset.i));
   }
 
+  filterBtn.addEventListener('click', () => {
+    filterRow.hidden = !filterRow.hidden;
+    filterBtn.classList.toggle('active', !filterRow.hidden);
+    if (!filterRow.hidden) filterInput.focus();
+  });
+  filterInput.addEventListener('input', () => {
+    filterText = filterInput.value.trim();
+    draw();
+  });
+
   node.addEventListener('change', e => {
     if (e.target === checkAll) {
       tbody.querySelectorAll('tr[data-i]').forEach(tr => mark(tr, checkAll.checked));
@@ -111,7 +120,7 @@ export function renderEdeboTable({ title, columns, rows, actions = [], onRowSele
     } else if (e.target.classList.contains('hide-inactive')) {
       onToggleInactive?.(e.target.checked);
       draw();
-    } else {
+    } else if (e.target.closest('tr[data-i]')) {
       mark(e.target.closest('tr'), e.target.checked);
       refresh();
     }
@@ -144,7 +153,7 @@ export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ'
       <div class="modal-body">${bodyHtml}</div>
       <div class="modal-foot">
         <button type="button" class="btn primary">${escapeHtml(primaryBtnText)}</button>
-        <button type="button" class="btn secondary" data-close-modal>ВІДМІНИТИ</button>
+        <button type="button" class="btn secondary">ВІДМІНИТИ</button>
       </div>
     </div>`);
   const primary = overlay.querySelector('.primary');
@@ -159,17 +168,7 @@ export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ'
       primary.disabled = false;
     }
   });
-
-  // Надійне делегування закриття по всьому overlay
-  overlay.addEventListener('click', e => {
-    const closeBtn = e.target.closest('[data-close-modal], .modal-foot .secondary');
-    if (closeBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      overlay.remove();
-    }
-  });
-
+  overlay.querySelector('.secondary').addEventListener('click', () => overlay.remove());
   document.body.append(overlay);
   overlay.querySelector('input, select, button')?.focus();
   return overlay;
@@ -211,94 +210,16 @@ export function openKepModal(onSuccessCallback) {
   });
 }
 
-async function logCardAudit(actionType, recordId, newValue) {
-  try {
-    await insertRow('audit_logs', {
-      module_name: 'physical_persons',
-      record_id: String(recordId),
-      action_type: actionType,
-      new_value: newValue,
-      user_full_name: 'Ісіков Ярослав Андрійович',
-      kep_signature_used: false
-    });
-  } catch {
-    // Журнал аудиту не блокує основну операцію
-  }
-}
-
-/** Автономне модальне вікно додавання/редагування пільги з перевіркою дублікатів */
-async function openCardPrivilegeModal({ person, priv = null, categories = [], onDone }) {
-  if (!categories.length) {
-    const { data } = await supabase.from('ref_project_categories').select('*').order('code');
-    categories = data || [];
-  }
-  const catOptions = categories.map(c =>
-    `<option value="${escapeHtml(c.code)}" ${Number(priv?.category_code) === Number(c.code) ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
-
-  const fullName = [person.last_name, person.first_name, person.middle_name].filter(Boolean).join(' ');
-  openModal({
-    title: priv ? `Редагувати пільгу (ID: ${priv.id}) — ${fullName}` : `Додати / підтвердити пільгову категорію — ${fullName}`,
-    primaryBtnText: priv ? 'ЗБЕРЕГТИ' : 'ПІДТВЕРДИТИ',
-    bodyHtml: `
-      <label class="field">Пільгова категорія (1–9 за п. 4 Постанови № 1628) *
-        <select name="category_code">${catOptions}</select>
-      </label>
-      <label class="field">Назва підтвердного документа *<input name="confirm_doc_name" value="${escapeHtml(priv?.confirm_doc_name || '')}" placeholder="Довідка / Посвідчення"></label>
-      <label class="field">Номер підтвердного документа *<input name="confirm_doc_number" value="${escapeHtml(priv?.confirm_doc_number || '')}"></label>
-      <label class="checkbox-inline"><input type="checkbox" name="is_confirmed" ${(priv ? priv.is_confirmed : true) ? 'checked' : ''}> Підтверджено документально</label>
-      <p class="error"></p>
-    `,
-    async onPrimaryClick(m) {
-      const category_code = Number(m.querySelector('[name="category_code"]').value);
-      const confirm_doc_name = m.querySelector('[name="confirm_doc_name"]').value.trim();
-      const confirm_doc_number = m.querySelector('[name="confirm_doc_number"]').value.trim();
-      const is_confirmed = m.querySelector('[name="is_confirmed"]').checked;
-      const errEl = m.querySelector('.error');
-
-      if (!confirm_doc_name || !confirm_doc_number) {
-        errEl.textContent = 'Вкажіть назву та номер підтвердного документа.';
-        return false;
-      }
-
-      const { data: existing } = await supabase
-        .from('privileged_categories')
-        .select('id')
-        .eq('person_id', person.id)
-        .eq('category_code', category_code);
-
-      const isDuplicate = (existing || []).some(e => !priv || Number(e.id) !== Number(priv.id));
-      if (isDuplicate) {
-        errEl.textContent = `У цієї фізичної особи вже зареєстровано категорію № ${category_code}. За потреби відредагуйте існуючий запис.`;
-        return false;
-      }
-
-      if (priv) {
-        await updateRow('privileged_categories', priv.id, {
-          category_code, confirm_doc_name, confirm_doc_number, is_confirmed
-        });
-        await logCardAudit('UPDATE_PRIVILEGE', priv.id, `Оновлено пільгову категорію код ${category_code} для особи ID ${person.id}`);
-      } else {
-        await insertRow('privileged_categories', {
-          person_id: person.id, category_code, confirm_doc_name, confirm_doc_number, is_confirmed
-        });
-        await logCardAudit('ADD_PRIVILEGE', person.id, `Додано пільгову категорію код ${category_code}`);
-      }
-      if (onDone) await onDone();
-    }
-  });
-}
-
 /**
  * Універсальна «Картка фізичної особи» (Базовий компонент для всіх модулів).
- * Має вбудовану автономну реалізацію всіх дій, а callbacks використовує як додатковий хук.
+ * callbacks: { onEdit(person), onValidateRnokpp(person), onAddPrivilege(person) }
  */
 export async function openPersonCardModal(personId, callbacks = {}) {
-  const [{ data: person, error: pErr }, { data: privs }, { data: apps }, { data: students }, { data: categories }] = await Promise.all([
+  const [{ data: person, error: pErr }, { data: privs }, { data: apps }, { data: students }] = await Promise.all([
     supabase.from('physical_persons').select('*').eq('id', personId).single(),
-    supabase.from('privileged_categories').select('*, ref_project_categories(code, short_name, full_description)').eq('person_id', personId).order('category_code'),
+    supabase.from('privileged_categories').select('*, ref_project_categories(code, short_name, full_description)').eq('person_id', personId),
     supabase.from('applications').select('*, study_plans(plan_name)').eq('person_id', personId).order('id', { ascending: false }),
-    supabase.from('students_pv').select('*, study_plans(plan_name)').eq('person_id', personId),
-    supabase.from('ref_project_categories').select('*').order('code')
+    supabase.from('students_pv').select('*, study_plans(plan_name)').eq('person_id', personId)
   ]);
 
   if (pErr || !person) {
@@ -322,13 +243,8 @@ export async function openPersonCardModal(personId, callbacks = {}) {
       <td>${escapeHtml(p.ref_project_categories?.code || p.category_code || '—')}</td>
       <td>${escapeHtml(p.ref_project_categories?.short_name || p.ref_project_categories?.full_description || p.confirm_doc_name || '—')}</td>
       <td>${escapeHtml(p.confirm_doc_number || '—')}</td>
-      <td>${p.is_confirmed ? '<span class="badge-valid">✓ Підтверджено</span>' : '– Не підтверджено'}</td>
-      <td style="white-space:nowrap;">
-        <button type="button" class="btn small secondary btn-priv-edit" data-priv-id="${escapeHtml(p.id)}">РЕД.</button>
-        <button type="button" class="btn small secondary btn-priv-toggle" data-priv-id="${escapeHtml(p.id)}">${p.is_confirmed ? 'ЗНЯТИ' : 'ПІДТВ.'}</button>
-        <button type="button" class="btn small secondary btn-priv-del" data-priv-id="${escapeHtml(p.id)}">ВИД.</button>
-      </td>
-    </tr>`).join('') || '<tr><td colspan="5">Пільгові категорії відсутні</td></tr>';
+      <td>${p.is_confirmed ? '<span class="badge-valid">Підтверджено</span>' : 'Очікує'}</td>
+    </tr>`).join('') || '<tr><td colspan="4">Пільгові категорії відсутні</td></tr>';
 
   const appRows = (apps || []).map(a => `
     <tr>
@@ -393,7 +309,7 @@ export async function openPersonCardModal(personId, callbacks = {}) {
       <div class="card-section">
         <div class="card-section-title">4. Підтверджені пільгові категорії (коди 1–9 за п. 4 Постанови № 1628)</div>
         <div class="card-section-body">
-          <table><thead><tr><th>Код</th><th>Категорія</th><th>Номер документа</th><th>Статус</th><th>Дії</th></tr></thead><tbody>${privRows}</tbody></table>
+          <table><thead><tr><th>Код</th><th>Категорія</th><th>Номер документа</th><th>Статус</th></tr></thead><tbody>${privRows}</tbody></table>
         </div>
       </div>
       <div class="card-section">
@@ -411,94 +327,19 @@ export async function openPersonCardModal(personId, callbacks = {}) {
     `
   });
 
-  const refreshAndNotify = async () => {
-    if (callbacks.onRefresh) await callbacks.onRefresh();
-    await openPersonCardModal(person.id, callbacks);
-  };
-
-  modal.querySelector('[data-action="edit"]').addEventListener('click', async () => {
+  modal.querySelector('[data-action="edit"]').addEventListener('click', () => {
     modal.remove();
-    if (callbacks.onEdit) {
-      callbacks.onEdit(person);
-      return;
-    }
-    const { openPersonFormModal } = await import('./module-persons.js');
-    openPersonFormModal({
-      row: person,
-      categories: categories || [],
-      onSaved: async () => { await refreshAndNotify(); }
-    });
+    if (callbacks.onEdit) callbacks.onEdit(person);
   });
-
   modal.querySelector('[data-action="validate"]').addEventListener('click', async () => {
     if (callbacks.onValidateRnokpp) {
       await callbacks.onValidateRnokpp(person);
-      await openPersonCardModal(person.id, callbacks);
-      return;
+      openPersonCardModal(person.id, callbacks);
     }
-    if (person.rnokpp_refusal || !person.rnokpp) {
-      alert('У особи відсутній РНОКПП або стоїть відмітка про відмову.');
-      return;
-    }
-    const status = isValidRnokppCode(person.rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ';
-    await updateRow('physical_persons', person.id, { rnokpp_status: status });
-    await logCardAudit('CHECK_RNOKPP', person.id, `ДРФО перевірка РНОКПП ${person.rnokpp}: ${status}`);
-    await refreshAndNotify();
   });
-
   modal.querySelector('[data-action="privilege"]').addEventListener('click', () => {
     modal.remove();
-    if (callbacks.onAddPrivilege) {
-      callbacks.onAddPrivilege(person);
-      return;
-    }
-    openCardPrivilegeModal({
-      person,
-      categories: categories || [],
-      onDone: async () => { await refreshAndNotify(); }
-    });
-  });
-
-  modal.querySelectorAll('.btn-priv-edit').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const priv = (privs || []).find(x => String(x.id) === btn.dataset.privId);
-      if (!priv) return;
-      modal.remove();
-      openCardPrivilegeModal({
-        person,
-        priv,
-        categories: categories || [],
-        onDone: async () => { await refreshAndNotify(); }
-      });
-    });
-  });
-
-  modal.querySelectorAll('.btn-priv-toggle').forEach(btn => {
-    btn.addEventListener('click', async () => {
-      const priv = (privs || []).find(x => String(x.id) === btn.dataset.privId);
-      if (!priv) return;
-      const next = !priv.is_confirmed;
-      await updateRow('privileged_categories', priv.id, { is_confirmed: next });
-      await logCardAudit('TOGGLE_PRIVILEGE', priv.id, `Статус підтвердження пільги ID ${priv.id} змінено на ${next ? 'Підтверджено' : 'Не підтверджено'}`);
-      await refreshAndNotify();
-    });
-  });
-
-  modal.querySelectorAll('.btn-priv-del').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const priv = (privs || []).find(x => String(x.id) === btn.dataset.privId);
-      if (!priv) return;
-      openModal({
-        title: 'Видалення пільгової категорії',
-        primaryBtnText: 'ВИДАЛИТИ',
-        bodyHtml: `<p>Ви дійсно бажаєте видалити пільгову категорію <b>код ${escapeHtml(priv.category_code)}</b> (${escapeHtml(priv.confirm_doc_number || '')})?</p>`,
-        async onPrimaryClick() {
-          await deleteRow('privileged_categories', priv.id);
-          await logCardAudit('DELETE_PRIVILEGE', priv.id, `Видалено пільгову категорію код ${priv.category_code} для особи ID ${person.id}`);
-          await refreshAndNotify();
-        }
-      });
-    });
+    if (callbacks.onAddPrivilege) callbacks.onAddPrivilege(person);
   });
 }
 
