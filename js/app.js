@@ -1,7 +1,7 @@
 import { checkConnection } from './supabase-client.js';
 import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, closeModals } from './ui-components.js';
 import { renderPersonsModule } from './module-persons.js';
-import { renderAdmissionsModule, renderOrdersModule } from './module-admissions.js';
+import { renderAdmissionsModule, renderContractsModule, renderOrdersModule } from './module-admissions.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
@@ -134,9 +134,11 @@ async function router() {
   try {
     if (route === 'persons' || route === 'privileged') {
       await renderPersonsModule(workspace, route);
+    } else if (route === 'contracts') {
+      await renderContractsModule(workspace);
     } else if (route === 'orders') {
       await renderOrdersModule(workspace);
-    } else if (route === 'admissions' || route === 'contracts') {
+    } else if (route === 'admissions') {
       await renderAdmissionsModule(workspace, route);
     } else {
       renderPage(...item);
