@@ -135,7 +135,7 @@ input[type="checkbox"]:checked::after { content: "✓"; display: block; color: #
   font-size: 12px;
   line-height: 1.45;
   margin-bottom: 10px;
+}
   /* Таблиці всередині Картки ФО не мають обрізати кнопки дій */
 .card-section-body table { table-layout: auto; }
 .card-section-body td { overflow: visible; text-overflow: clip; }
-}
