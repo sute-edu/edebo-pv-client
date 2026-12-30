@@ -55,50 +55,35 @@ document.addEventListener('click', e => {
 export function renderEdeboTable({ title, columns, rows, actions = [], onRowSelect,
   hideInactive = true, onToggleInactive }) {
   const selected = new Set();
-  let filterText = '';
-
   const node = el('block', `
     <div class="block-head">
+      <h3>${escapeHtml(title)}</h3>
       <label><input type="checkbox" class="hide-inactive" ${hideInactive ? 'checked' : ''}> Приховати недіючі записи</label>
-      <button type="button" class="btn-filter-toggle" title="Швидкий фільтр">⧩</button>
       <div class="actions">
         <button type="button" class="btn-actions">Активні дії ⋮</button>
         <div class="menu" hidden>${actions.map((a, i) =>
           `<button type="button" data-a="${i}">${escapeHtml(a.label)}</button>`).join('')}</div>
       </div>
     </div>
-    <div class="filter-row" hidden>
-      <input type="text" class="quick-filter" placeholder="Швидкий фільтр по таблиці…">
-    </div>
     <div class="table-wrap"><table>
       <thead><tr><th class="check-col"><input type="checkbox" class="check-all" aria-label="Вибрати всі"></th>
-        ${columns.map(c => `<th title="${escapeHtml(c.label)}">${escapeHtml(c.label)}<span class="sort-icon">↕</span></th>`).join('')}</tr></thead>
+        ${columns.map(c => `<th>${escapeHtml(c.label)}</th>`).join('')}</tr></thead>
       <tbody></tbody>
     </table></div>`);
 
   const tbody = node.querySelector('tbody');
   const menu = node.querySelector('.menu');
   const checkAll = node.querySelector('.check-all');
-  const filterBtn = node.querySelector('.btn-filter-toggle');
-  const filterRow = node.querySelector('.filter-row');
-  const filterInput = node.querySelector('.quick-filter');
-
   const isRowInactive = row => row.is_blocked === true || row.active === false;
   const visible = () => rows.map((row, i) => ({ row, i }))
-    .filter(x => !node.querySelector('.hide-inactive').checked || !isRowInactive(x.row))
-    .filter(x => {
-      if (!filterText) return true;
-      const q = filterText.toLowerCase();
-      return columns.some(c => String(x.row[c.key] ?? '').toLowerCase().includes(q));
-    });
+    .filter(x => !node.querySelector('.hide-inactive').checked || !isRowInactive(x.row));
 
   function refresh() {
     menu.querySelectorAll('button').forEach(button => {
       const { min = 0, max = Infinity } = actions[button.dataset.a];
       button.disabled = selected.size < min || selected.size > max;
     });
-    const list = visible();
-    checkAll.checked = selected.size > 0 && selected.size === list.length;
+    checkAll.checked = selected.size > 0 && selected.size === visible().length;
     onRowSelect?.([...selected].map(i => rows[i]));
   }
 
@@ -119,16 +104,6 @@ export function renderEdeboTable({ title, columns, rows, actions = [], onRowSele
     selected[on ? 'add' : 'delete'](Number(tr.dataset.i));
   }
 
-  filterBtn.addEventListener('click', () => {
-    filterRow.hidden = !filterRow.hidden;
-    filterBtn.classList.toggle('active', !filterRow.hidden);
-    if (!filterRow.hidden) filterInput.focus();
-  });
-  filterInput.addEventListener('input', () => {
-    filterText = filterInput.value.trim();
-    draw();
-  });
-
   node.addEventListener('change', e => {
     if (e.target === checkAll) {
       tbody.querySelectorAll('tr[data-i]').forEach(tr => mark(tr, checkAll.checked));
@@ -136,7 +111,7 @@ export function renderEdeboTable({ title, columns, rows, actions = [], onRowSele
     } else if (e.target.classList.contains('hide-inactive')) {
       onToggleInactive?.(e.target.checked);
       draw();
-    } else if (e.target.closest('tr[data-i]')) {
+    } else {
       mark(e.target.closest('tr'), e.target.checked);
       refresh();
     }
