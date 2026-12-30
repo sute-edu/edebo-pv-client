@@ -1,5 +1,5 @@
-import { supabase, insertRow, updateRow } from './supabase-client.js';
-import { escapeHtml, renderEdeboTable, openModal, openKepModal, bindPersonLinks } from './ui-components.js';
+import { supabase, insertRow, updateRow, deleteRow } from './supabase-client.js';
+import { escapeHtml, renderEdeboTable, openModal, openKepModal, bindPersonLinks, isValidRnokppCode } from './ui-components.js';
 
 const TRANSLIT_MAP = {
   'а':'a','б':'b','в':'v','г':'h','ґ':'g','д':'d','е':'e','є':'ie','ж':'zh','з':'z','и':'y','і':'i','ї':'i','й':'i',
@@ -28,18 +28,8 @@ function transliterateUa(text) {
   }).join('').replace(/^\w/, c => c.toUpperCase());
 }
 
-/** Алгоритмічна перевірка контрольної цифри РНОКПП (ДРФО) */
-function isValidRnokpp(code) {
-  if (!/^\d{10}$/.test(code)) return false;
-  const weights = [-1, 5, 7, 9, 4, 6, 10, 5, 7];
-  let sum = 0;
-  for (let i = 0; i < 9; i++) sum += Number(code[i]) * weights[i];
-  const control = ((sum % 11) + 11) % 11 % 10;
-  return control === Number(code[9]);
-}
-
 function getFullName(p) {
-  return [p.last_name, p.first_name, p.middle_name].filter(Boolean).join(' ');
+  return [p?.last_name, p?.first_name, p?.middle_name].filter(Boolean).join(' ');
 }
 
 async function logPersonAudit(actionType, recordId, newValue, kepUsed = false) {
@@ -59,7 +49,7 @@ async function logPersonAudit(actionType, recordId, newValue, kepUsed = false) {
 
 /**
  * Універсальне модальне вікно створення / редагування фізичної особи.
- * Використовується як у модулі «Фізичні особи», так і безшовно з форми заяви.
+ * Використовується як у модулі «Фізичні особи», так і безшовно з форми заяви та Картки ФО.
  */
 export function openPersonFormModal({ row = null, categories = [], onSaved } = {}) {
   const catOptions = (categories || []).map(c =>
@@ -168,7 +158,7 @@ export function openPersonFormModal({ row = null, categories = [], onSaved } = {
         return false;
       }
       const rnokpp_status = (!rnokpp_refusal && rnokpp)
-        ? (isValidRnokpp(rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ')
+        ? (isValidRnokppCode(rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ')
         : 'НЕ ПЕРЕВІРЯВСЯ';
 
       const payload = {
@@ -216,7 +206,7 @@ export function openPersonFormModal({ row = null, categories = [], onSaved } = {
   modal.querySelector('#btn-check-rnokpp').addEventListener('click', () => {
     const code = modal.querySelector('[name="rnokpp"]').value.trim();
     const errEl = modal.querySelector('#person-form-error');
-    if (isValidRnokpp(code)) {
+    if (isValidRnokppCode(code)) {
       errEl.style.color = '#00796b';
       errEl.textContent = `РНОКПП ${code} — [ВАЛІДНИЙ] (контрольна цифра вірна).`;
     } else {
@@ -236,6 +226,7 @@ export async function renderPersonsModule(workspace, route) {
 
   let persons = [];
   let categories = [];
+  let privList = [];
   let privMap = new Map();
   let searchQuery = '';
   let hideInactive = true;
@@ -244,13 +235,14 @@ export async function renderPersonsModule(workspace, route) {
     const [{ data: pData, error: pErr }, { data: cData }, { data: prData }] = await Promise.all([
       supabase.from('physical_persons').select('*').order('id', { ascending: false }),
       supabase.from('ref_project_categories').select('*').order('code'),
-      supabase.from('privileged_categories').select('*, ref_project_categories(code, short_name, full_description)')
+      supabase.from('privileged_categories').select('*, ref_project_categories(code, short_name, full_description)').order('id', { ascending: false })
     ]);
     if (pErr) throw pErr;
     persons = pData || [];
     categories = cData || [];
+    privList = prData || [];
     privMap = new Map();
-    for (const pr of (prData || [])) {
+    for (const pr of privList) {
       if (!privMap.has(pr.person_id)) privMap.set(pr.person_id, []);
       privMap.get(pr.person_id).push(pr);
     }
@@ -272,45 +264,64 @@ export async function renderPersonsModule(workspace, route) {
       alert('У особи відсутній РНОКПП або стоїть відмітка про відмову.');
       return;
     }
-    const status = isValidRnokpp(person.rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ';
+    const status = isValidRnokppCode(person.rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ';
     await updateRow('physical_persons', person.id, { rnokpp_status: status });
     await logPersonAudit('CHECK_RNOKPP', person.id, `ДРФО перевірка РНОКПП ${person.rnokpp}: ${status}`);
     await loadData();
     draw();
   }
 
-  function openAddPrivilegeModal(person) {
+  function openAddPrivilegeModal(person, existingPriv = null) {
     const catOptions = categories.map(c =>
-      `<option value="${escapeHtml(c.code)}">${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
+      `<option value="${escapeHtml(c.code)}" ${Number(existingPriv?.category_code) === Number(c.code) ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
     openModal({
-      title: `Додати / підтвердити пільгову категорію — ${getFullName(person)}`,
-      primaryBtnText: 'ПІДТВЕРДИТИ',
+      title: existingPriv
+        ? `Редагувати пільгу (ID: ${existingPriv.id}) — ${getFullName(person)}`
+        : `Додати / підтвердити пільгову категорію — ${getFullName(person)}`,
+      primaryBtnText: existingPriv ? 'ЗБЕРЕГТИ' : 'ПІДТВЕРДИТИ',
       bodyHtml: `
         <label class="field">Пільгова категорія (1–9 за п. 4 Постанови № 1628) *
           <select name="category_code">${catOptions}</select>
         </label>
-        <label class="field">Назва підтвердного документа *<input name="confirm_doc_name" placeholder="Довідка / Посвідчення"></label>
-        <label class="field">Номер підтвердного документа *<input name="confirm_doc_number"></label>
-        <label class="checkbox-inline"><input type="checkbox" name="is_confirmed" checked> Підтверджено документально</label>
+        <label class="field">Назва підтвердного документа *<input name="confirm_doc_name" value="${escapeHtml(existingPriv?.confirm_doc_name || '')}" placeholder="Довідка / Посвідчення"></label>
+        <label class="field">Номер підтвердного документа *<input name="confirm_doc_number" value="${escapeHtml(existingPriv?.confirm_doc_number || '')}"></label>
+        <label class="checkbox-inline"><input type="checkbox" name="is_confirmed" ${(existingPriv ? existingPriv.is_confirmed : true) ? 'checked' : ''}> Підтверджено документально</label>
         <p class="error"></p>
       `,
       async onPrimaryClick(m) {
-        const category_code = m.querySelector('[name="category_code"]').value;
+        const category_code = Number(m.querySelector('[name="category_code"]').value);
         const confirm_doc_name = m.querySelector('[name="confirm_doc_name"]').value.trim();
         const confirm_doc_number = m.querySelector('[name="confirm_doc_number"]').value.trim();
         const is_confirmed = m.querySelector('[name="is_confirmed"]').checked;
+        const errEl = m.querySelector('.error');
+
         if (!confirm_doc_name || !confirm_doc_number) {
-          m.querySelector('.error').textContent = 'Вкажіть назву та номер підтвердного документа.';
+          errEl.textContent = 'Вкажіть назву та номер підтвердного документа.';
           return false;
         }
-        await insertRow('privileged_categories', {
-          person_id: person.id,
-          category_code: Number(category_code),
-          confirm_doc_name,
-          confirm_doc_number,
-          is_confirmed
-        });
-        await logPersonAudit('ADD_PRIVILEGE', person.id, `Додано пільгову категорію код ${category_code}`);
+
+        // Захист від дублювання однакових пільгових категорій у цієї особи
+        const duplicate = privList.some(pr =>
+          Number(pr.person_id) === Number(person.id) &&
+          Number(pr.category_code) === category_code &&
+          (!existingPriv || Number(pr.id) !== Number(existingPriv.id))
+        );
+        if (duplicate) {
+          errEl.textContent = `У цієї фізичної особи вже зареєстровано категорію № ${category_code}. За потреби відредагуйте існуючий запис.`;
+          return false;
+        }
+
+        if (existingPriv) {
+          await updateRow('privileged_categories', existingPriv.id, {
+            category_code, confirm_doc_name, confirm_doc_number, is_confirmed
+          });
+          await logPersonAudit('UPDATE_PRIVILEGE', existingPriv.id, `Оновлено пільгу код ${category_code} для особи ID ${person.id}`);
+        } else {
+          await insertRow('privileged_categories', {
+            person_id: person.id, category_code, confirm_doc_name, confirm_doc_number, is_confirmed
+          });
+          await logPersonAudit('ADD_PRIVILEGE', person.id, `Додано пільгову категорію код ${category_code}`);
+        }
         await loadData();
         draw();
       }
@@ -352,17 +363,13 @@ export async function renderPersonsModule(workspace, route) {
   const cardCallbacks = {
     onEdit: openAddEditModal,
     onValidateRnokpp: validateRnokppAction,
-    onAddPrivilege: openAddPrivilegeModal
+    onAddPrivilege: person => openAddPrivilegeModal(person),
+    onRefresh: async () => { await loadData(); draw(); }
   };
 
   function draw() {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = persons.filter(p => {
-      if (onlyPrivileged && !privMap.has(p.id)) return false;
-      if (!q) return true;
-      const hay = `${p.id} ${getFullName(p)} ${p.rnokpp || ''} ${p.id_doc_number || ''}`.toLowerCase();
-      return hay.includes(q);
-    });
+    const pMap = new Map(persons.map(p => [p.id, p]));
 
     const titleEl = document.createElement('h2');
     titleEl.className = 'page-title';
@@ -376,37 +383,106 @@ export async function renderPersonsModule(workspace, route) {
       <button type="button" class="btn small secondary" id="btn-clear-search">ОЧИСТИТИ</button>
     `;
 
-    const table = renderEdeboTable({
-      title: pageTitle,
-      columns: [
-        { key: 'id', label: 'ID' },
-        { key: 'full_name', label: 'ПІБ особи', render: r =>
-          `<button type="button" class="person-link" data-person-id="${escapeHtml(r.id)}">${escapeHtml(getFullName(r))}</button>` },
-        { key: 'birth_date', label: 'Дата нар.' },
-        { key: 'rnokpp', label: 'РНОКПП', render: r => {
-          if (r.rnokpp_refusal) return 'Відмова';
-          const badge = r.rnokpp_status === 'ВАЛІДНИЙ' ? ' <span class="badge-valid">[ВАЛ]</span>'
-            : r.rnokpp_status === 'НЕ ВАЛІДНИЙ' ? ' <span class="badge-invalid">[НЕВАЛ]</span>' : '';
-          return escapeHtml(r.rnokpp || '—') + badge;
-        }},
-        { key: 'id_doc_number', label: 'Документ', render: r => escapeHtml(`${r.id_doc_series || ''} ${r.id_doc_number || ''}`.trim()) },
-        { key: 'privileges', label: 'Пільги (1–9)', render: r => {
-          const list = privMap.get(r.id) || [];
-          return list.length ? escapeHtml(list.map(x => x.ref_project_categories?.code || x.category_code).join(', ')) : '—';
-        }},
-        { key: 'phone', label: 'Телефон' }
-      ],
-      rows: filtered,
-      hideInactive,
-      onToggleInactive: v => { hideInactive = v; draw(); },
-      actions: [
-        { label: 'Додати особу', onClick: () => openAddEditModal() },
-        { label: 'Редагувати картку ФО', min: 1, max: 1, onClick: ([r]) => openAddEditModal(r) },
-        { label: 'Перевірити код РНОКПП (ДРФО)', min: 1, max: 1, onClick: ([r]) => validateRnokppAction(r) },
-        { label: 'Додати / підтвердити пільгову категорію', min: 1, max: 1, onClick: ([r]) => openAddPrivilegeModal(r) },
-        { label: 'Зміна ПІБ (з КЕП)', min: 1, max: 1, onClick: ([r]) => openChangeNameKepModal(r) }
-      ]
-    });
+    let table;
+
+    if (onlyPrivileged) {
+      // Режим #privileged: кожен запис пільги окремим рядком із повними реквізитами
+      const filteredPrivs = privList.filter(pr => {
+        if (!q) return true;
+        const p = pMap.get(pr.person_id);
+        const hay = `${pr.id} ${pr.person_id} ${getFullName(p)} ${p?.rnokpp || ''} ${pr.category_code} ${pr.confirm_doc_name || ''} ${pr.confirm_doc_number || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+      table = renderEdeboTable({
+        title: pageTitle,
+        columns: [
+          { key: 'id', label: 'ID запису' },
+          { key: 'person_id', label: 'ID ФО' },
+          { key: 'full_name', label: 'ПІБ особи', render: r => {
+            const p = pMap.get(r.person_id);
+            return `<button type="button" class="person-link" data-person-id="${escapeHtml(r.person_id)}">${escapeHtml(getFullName(p) || '—')}</button>`;
+          }},
+          { key: 'category', label: 'Код та назва категорії (1–9)', render: r =>
+            escapeHtml(`${r.ref_project_categories?.code || r.category_code} — ${r.ref_project_categories?.short_name || ''}`.trim()) },
+          { key: 'confirm_doc_name', label: 'Підтвердний документ (назва)' },
+          { key: 'confirm_doc_number', label: 'Номер документа' },
+          { key: 'is_confirmed', label: 'Статус', render: r =>
+            r.is_confirmed
+              ? '<span class="badge-valid">✓ Підтверджено</span>'
+              : '<span class="badge-pending">– Не підтверджено</span>' }
+        ],
+        rows: filteredPrivs,
+        hideInactive,
+        onToggleInactive: v => { hideInactive = v; draw(); },
+        actions: [
+          { label: 'Редагувати пільгу', min: 1, max: 1, onClick: ([pr]) => {
+            const p = pMap.get(pr.person_id);
+            if (p) openAddPrivilegeModal(p, pr);
+          }},
+          { label: 'Підтвердити / Зняти підтвердження', min: 1, onClick: async selected => {
+            for (const pr of selected) {
+              const next = !pr.is_confirmed;
+              await updateRow('privileged_categories', pr.id, { is_confirmed: next });
+              await logPersonAudit('TOGGLE_PRIVILEGE', pr.id, `Статус пільги ID ${pr.id}: ${next ? 'Підтверджено' : 'Не підтверджено'}`);
+            }
+            await loadData();
+            draw();
+          }},
+          { label: 'Видалити помилкову пільгу', min: 1, max: 1, onClick: ([pr]) => {
+            openModal({
+              title: 'Видалення пільгової категорії',
+              primaryBtnText: 'ВИДАЛИТИ',
+              bodyHtml: `<p>Ви дійсно бажаєте видалити запис пільги <b>ID ${escapeHtml(pr.id)}</b> (код ${escapeHtml(pr.category_code)}, ${escapeHtml(pr.confirm_doc_number || '')})?</p>`,
+              async onPrimaryClick() {
+                await deleteRow('privileged_categories', pr.id);
+                await logPersonAudit('DELETE_PRIVILEGE', pr.id, `Видалено пільгову категорію код ${pr.category_code}`);
+                await loadData();
+                draw();
+              }
+            });
+          }}
+        ]
+      });
+    } else {
+      const filtered = persons.filter(p => {
+        if (!q) return true;
+        const hay = `${p.id} ${getFullName(p)} ${p.rnokpp || ''} ${p.id_doc_number || ''}`.toLowerCase();
+        return hay.includes(q);
+      });
+
+      table = renderEdeboTable({
+        title: pageTitle,
+        columns: [
+          { key: 'id', label: 'ID' },
+          { key: 'full_name', label: 'ПІБ особи', render: r =>
+            `<button type="button" class="person-link" data-person-id="${escapeHtml(r.id)}">${escapeHtml(getFullName(r))}</button>` },
+          { key: 'birth_date', label: 'Дата нар.' },
+          { key: 'rnokpp', label: 'РНОКПП', render: r => {
+            if (r.rnokpp_refusal) return 'Відмова';
+            const badge = r.rnokpp_status === 'ВАЛІДНИЙ' ? ' <span class="badge-valid">[ВАЛ]</span>'
+              : r.rnokpp_status === 'НЕ ВАЛІДНИЙ' ? ' <span class="badge-invalid">[НЕВАЛ]</span>' : '';
+            return escapeHtml(r.rnokpp || '—') + badge;
+          }},
+          { key: 'id_doc_number', label: 'Документ', render: r => escapeHtml(`${r.id_doc_series || ''} ${r.id_doc_number || ''}`.trim()) },
+          { key: 'privileges', label: 'Пільги (1–9)', render: r => {
+            const list = privMap.get(r.id) || [];
+            return list.length ? escapeHtml(list.map(x => `${x.ref_project_categories?.code || x.category_code}${x.is_confirmed ? '✓' : '?'}`).join(', ')) : '—';
+          }},
+          { key: 'phone', label: 'Телефон' }
+        ],
+        rows: filtered,
+        hideInactive,
+        onToggleInactive: v => { hideInactive = v; draw(); },
+        actions: [
+          { label: 'Додати особу', onClick: () => openAddEditModal() },
+          { label: 'Редагувати картку ФО', min: 1, max: 1, onClick: ([r]) => openAddEditModal(r) },
+          { label: 'Перевірити код РНОКПП (ДРФО)', min: 1, max: 1, onClick: ([r]) => validateRnokppAction(r) },
+          { label: 'Додати / підтвердити пільгову категорію', min: 1, max: 1, onClick: ([r]) => openAddPrivilegeModal(r) },
+          { label: 'Зміна ПІБ (з КЕП)', min: 1, max: 1, onClick: ([r]) => openChangeNameKepModal(r) }
+        ]
+      });
+    }
 
     workspace.replaceChildren(titleEl, searchBar, table);
     bindPersonLinks(workspace, cardCallbacks);
