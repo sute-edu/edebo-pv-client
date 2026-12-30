@@ -1,5 +1,5 @@
 import { supabase, insertRow, updateRow } from './supabase-client.js';
-import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, bindPersonLinks } from './ui-components.js';
+import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, bindPersonLinks, openPersonCardModal } from './ui-components.js';
 import { openPersonFormModal } from './module-persons.js';
 
 const APP_STATUSES = [
@@ -56,16 +56,18 @@ export async function renderAdmissionsModule(workspace, route) {
   let apps = [];
   let persons = [];
   let categories = [];
+  let privs = [];
   let studyPlans = [];
   let students = [];
   let activeStep = 0;
   let hideInactive = true;
 
   async function loadData() {
-    const [aRes, pRes, cRes, spRes, sRes] = await Promise.all([
+    const [aRes, pRes, cRes, prRes, spRes, sRes] = await Promise.all([
       supabase.from('applications').select('*').order('id', { ascending: false }),
       supabase.from('physical_persons').select('*').order('last_name'),
       supabase.from('ref_project_categories').select('*').order('code'),
+      supabase.from('privileged_categories').select('*, ref_project_categories(code, short_name, eligible_for_grant)'),
       supabase.from('study_plans').select('*').order('plan_name'),
       supabase.from('students_pv').select('id, person_id, application_id')
     ]);
@@ -73,6 +75,7 @@ export async function renderAdmissionsModule(workspace, route) {
     apps = aRes.data || [];
     persons = pRes.data || [];
     categories = cRes.data || [];
+    privs = prRes.data || [];
     studyPlans = spRes.data || [];
     students = sRes.data || [];
   }
@@ -84,12 +87,27 @@ export async function renderAdmissionsModule(workspace, route) {
     );
   }
 
+  function getConfirmedPrivsForPerson(personId) {
+    return privs.filter(pr =>
+      Number(pr.person_id) === Number(personId) &&
+      pr.is_confirmed === true
+    );
+  }
+
+  function hasConfirmedGrantPrivilege(personId, categoryCode) {
+    const code = Number(categoryCode);
+    if (code < 1 || code > 4) return false;
+    return privs.some(pr =>
+      Number(pr.person_id) === Number(personId) &&
+      Number(pr.category_code) === code &&
+      pr.is_confirmed === true
+    );
+  }
+
   function openApplicationModal(row = null, draftState = null) {
     const state = draftState || row || {};
     const pOptions = persons.map(p =>
       `<option value="${escapeHtml(p.id)}" ${Number(state.person_id) === Number(p.id) ? 'selected' : ''}>[${p.id}] ${escapeHtml(personName(p))} (${escapeHtml(p.rnokpp || p.id_doc_number || '')})</option>`).join('');
-    const cOptions = categories.map(c =>
-      `<option value="${escapeHtml(c.code)}" ${Number(state.category_code) === Number(c.code) ? 'selected' : ''}>${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
     const spOptions = studyPlans.map(sp =>
       `<option value="${escapeHtml(sp.id)}" ${Number(state.study_plan_id) === Number(sp.id) ? 'selected' : ''}>${escapeHtml(sp.plan_name)} (${escapeHtml(sp.duration_months)} міс.)</option>`).join('');
     const subjOptions = FOURTH_SUBJECTS.map(s =>
@@ -106,6 +124,7 @@ export async function renderAdmissionsModule(workspace, route) {
       bodyHtml: `
         <div class="inline-actions">
           <button type="button" class="btn small secondary" id="btn-goto-persons">+ Створити нову картку ФО</button>
+          <button type="button" class="btn small secondary" id="btn-open-person-card" style="display:none;">Відкрити картку ФО (пільги)</button>
         </div>
         <div class="form-grid">
           <label class="field">Фізична особа *
@@ -115,7 +134,9 @@ export async function renderAdmissionsModule(workspace, route) {
             </select>
           </label>
           <label class="field">Категорія учасника проєкту (1–9) *
-            <select name="category_code">${cOptions}</select>
+            <select name="category_code" disabled>
+              <option value="">— спочатку оберіть особу —</option>
+            </select>
           </label>
           <label class="field">Освітня програма *
             <select name="study_plan_id">${spOptions || '<option value="">— програми відсутні —</option>'}</select>
@@ -145,6 +166,7 @@ export async function renderAdmissionsModule(workspace, route) {
             <select name="elective_lang_detail">${langOptions}</select>
           </label>
         </div>
+        <div id="priv-funding-hint"></div>
         <label class="checkbox-inline"><input type="checkbox" name="needs_dormitory" ${state.needs_dormitory ? 'checked' : ''}> Потребує гуртожиток</label>
         <div class="warn-note">
           <label class="checkbox-inline" style="margin:0;">
@@ -159,11 +181,16 @@ export async function renderAdmissionsModule(workspace, route) {
         const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
         const errEl = m.querySelector('#app-form-error');
         const person_id = val('person_id');
+        const category_code = val('category_code');
         const eligibility_checked = m.querySelector('[name="eligibility_checked"]').checked;
         const elective_subject = val('elective_subject');
         const elective_lang_detail = elective_subject === 'Іноземна мова' ? val('elective_lang_detail') : null;
 
         if (!person_id) { errEl.textContent = 'Оберіть фізичну особу.'; return false; }
+        if (!category_code) {
+          errEl.textContent = 'У картці ФО відсутні підтверджені категорії учасника проєкту (п. 4 Постанови № 1628).';
+          return false;
+        }
         if (!eligibility_checked) { errEl.textContent = 'Необхідно підтвердити обмеження за п. 12 Постанови № 1628.'; return false; }
 
         if (!row) {
@@ -176,7 +203,7 @@ export async function renderAdmissionsModule(workspace, route) {
 
         const payload = {
           person_id: Number(person_id),
-          category_code: Number(val('category_code')) || null,
+          category_code: Number(category_code),
           study_plan_id: Number(val('study_plan_id')) || null,
           study_form: val('study_form'),
           funding_source: val('funding_source'),
@@ -200,10 +227,58 @@ export async function renderAdmissionsModule(workspace, route) {
       }
     });
 
-    // Безшовне створення картки ФО прямо з вікна заяви зі збереженням draftState
-    modal.querySelector('#btn-goto-persons').addEventListener('click', () => {
+    const personSel = modal.querySelector('[name="person_id"]');
+    const catSel = modal.querySelector('[name="category_code"]');
+    const fundingSel = modal.querySelector('[name="funding_source"]');
+    const hintEl = modal.querySelector('#priv-funding-hint');
+    const checkMsg = modal.querySelector('#student-check-msg');
+    const btnOpenCard = modal.querySelector('#btn-open-person-card');
+
+    const updateFundingHint = (catCode) => {
+      const code = Number(catCode);
+      if (!code) {
+        hintEl.innerHTML = '';
+        return;
+      }
+      if (code >= 1 && code <= 4) {
+        fundingSel.value = 'Кошти фізичних та/або юридичних осіб';
+        hintEl.innerHTML = '<div class="info-note">Категорії 1–4 мають право на державний грант (до 3000 грн/міс.) та споживчу допомогу при навчанні на денній формі за кошти фізосіб.</div>';
+      } else {
+        hintEl.innerHTML = '<div class="warn-note">Без права на державний грант (за рахунок коштів фізосіб/юросіб або держбюджету за наявності місць).</div>';
+      }
+    };
+
+    const syncCategoriesForPerson = (preferredCode = null) => {
+      const pid = personSel.value;
+      btnOpenCard.style.display = pid ? 'inline-block' : 'none';
+      if (!pid) {
+        catSel.innerHTML = '<option value="">— спочатку оберіть особу —</option>';
+        catSel.disabled = true;
+        hintEl.innerHTML = '';
+        return;
+      }
+      const confirmed = getConfirmedPrivsForPerson(pid);
+      if (confirmed.length === 0) {
+        catSel.innerHTML = '<option value="">— підтверджені пільги відсутні —</option>';
+        catSel.disabled = true;
+        hintEl.innerHTML = '<div class="warn-note" style="color:#d32f2f;">У картці ФО відсутні підтверджені категорії учасника проєкту (п. 4 Постанови № 1628). Відкрийте картку ФО для внесення й підтвердження.</div>';
+        return;
+      }
+      catSel.disabled = false;
+      catSel.innerHTML = confirmed.map(pr => {
+        const code = pr.ref_project_categories?.code || pr.category_code;
+        const name = pr.ref_project_categories?.short_name || '';
+        const selected = preferredCode && Number(preferredCode) === Number(code) ? 'selected' : '';
+        return `<option value="${escapeHtml(code)}" ${selected}>${escapeHtml(code)} — ${escapeHtml(name)}</option>`;
+      }).join('');
+      updateFundingHint(catSel.value);
+    };
+
+    syncCategoriesForPerson(state.category_code);
+
+    const getDraft = () => {
       const val = name => modal.querySelector(`[name="${name}"]`)?.value.trim() || '';
-      const savedDraft = {
+      return {
         person_id: val('person_id'),
         category_code: val('category_code'),
         study_plan_id: val('study_plan_id'),
@@ -215,19 +290,37 @@ export async function renderAdmissionsModule(workspace, route) {
         needs_dormitory: modal.querySelector('[name="needs_dormitory"]').checked,
         eligibility_checked: modal.querySelector('[name="eligibility_checked"]').checked
       };
+    };
+
+    // Безшовне створення картки ФО прямо з вікна заяви зі збереженням draftState
+    modal.querySelector('#btn-goto-persons').addEventListener('click', () => {
+      const savedDraft = getDraft();
       modal.remove();
 
       openPersonFormModal({
         row: null,
         categories,
         onSaved: async newPerson => {
-          const { data: freshPersons } = await supabase.from('physical_persons').select('*').order('last_name');
-          persons = freshPersons || persons;
+          await loadData();
           savedDraft.person_id = newPerson.id;
           openApplicationModal(row, savedDraft);
         }
       });
     });
+
+    btnOpenCard.addEventListener('click', () => {
+      const pid = personSel.value;
+      if (!pid) return;
+      const savedDraft = getDraft();
+      modal.remove();
+      openPersonCardModal(pid, {
+        onRefresh: async () => { await loadData(); }
+      });
+      // Користувач може закрити картку і повернутися до заяви, дані в БД вже оновлені
+      void savedDraft;
+    });
+
+    catSel.addEventListener('change', () => updateFundingHint(catSel.value));
 
     const subjSel = modal.querySelector('[name="elective_subject"]');
     const langWrap = modal.querySelector('#lang-wrap');
@@ -235,9 +328,8 @@ export async function renderAdmissionsModule(workspace, route) {
       langWrap.style.display = subjSel.value === 'Іноземна мова' ? 'block' : 'none';
     });
 
-    const personSel = modal.querySelector('[name="person_id"]');
-    const checkMsg = modal.querySelector('#student-check-msg');
     personSel.addEventListener('change', async () => {
+      syncCategoriesForPerson();
       checkMsg.innerHTML = '';
       if (!personSel.value) return;
       const { data: existing } = await supabase.from('students_pv').select('id').eq('person_id', personSel.value);
@@ -307,7 +399,7 @@ export async function renderAdmissionsModule(workspace, route) {
       title: `Пакетне створення карток слухачів 0 курсу (${withoutCards.length} осіб)`,
       primaryBtnText: 'СТВОРИТИ КАРТКИ',
       bodyHtml: `
-        <div class="info-note">Буде створено карток в <b>students_pv</b>: ${withoutCards.length}.${skippedCount ? ` (Пропущено вже існуючих: ${skippedCount}).` : ''} Для категорій 1–4 на денній формі за кошти фізичних та/або юридичних осіб автоматично генерується запис гранту в <b>grants_finances</b>.</div>
+        <div class="info-note">Буде створено карток в <b>students_pv</b>: ${withoutCards.length}.${skippedCount ? ` (Пропущено вже існуючих: ${skippedCount}).` : ''} Для категорій 1–4 (із підтвердженою пільгою <code>is_confirmed = true</code>) на денній формі за кошти фізичних та/або юридичних осіб автоматично генерується запис гранту в <b>grants_finances</b>.</div>
         <label class="field">Код навчальної групи *<input name="group_code" placeholder="ПВ-2026-1"></label>
         <label class="field">Дата старту навчання *<input type="date" name="study_start_date"></label>
         <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date"></label>
@@ -344,7 +436,11 @@ export async function renderAdmissionsModule(workspace, route) {
           createdStudents++;
 
           const catCode = Number(app.category_code);
-          if (catCode >= 1 && catCode <= 4 && app.study_form === 'Денна' && app.funding_source?.includes('фізичних')) {
+          if (
+            app.study_form === 'Денна' &&
+            app.funding_source?.includes('фізичних') &&
+            hasConfirmedGrantPrivilege(app.person_id, catCode)
+          ) {
             const monthlyRate = 3000;
             const totalAmount = monthlyRate * duration_months;
             const aidEligible = catCode === 1 || catCode === 2;
@@ -428,7 +524,7 @@ export async function renderAdmissionsModule(workspace, route) {
     });
 
     workspace.replaceChildren(titleEl, stepper, table);
-    bindPersonLinks(workspace);
+    bindPersonLinks(workspace, { onRefresh: async () => { await loadData(); draw(); } });
   }
 
   await loadData();
@@ -444,15 +540,17 @@ export async function renderOrdersModule(workspace) {
   let orders = [];
   let apps = [];
   let persons = [];
+  let privs = [];
   let studyPlans = [];
   let students = [];
   let hideInactive = true;
 
   async function loadData() {
-    const [oRes, aRes, pRes, spRes, sRes] = await Promise.all([
+    const [oRes, aRes, pRes, prRes, spRes, sRes] = await Promise.all([
       supabase.from('enrollment_orders').select('*').order('id', { ascending: false }),
       supabase.from('applications').select('*').order('id', { ascending: false }),
       supabase.from('physical_persons').select('*').order('last_name'),
+      supabase.from('privileged_categories').select('person_id, category_code, is_confirmed'),
       supabase.from('study_plans').select('*').order('plan_name'),
       supabase.from('students_pv').select('id, person_id, application_id')
     ]);
@@ -460,8 +558,19 @@ export async function renderOrdersModule(workspace) {
     orders = oRes.data || [];
     apps = aRes.data || [];
     persons = pRes.data || [];
+    privs = prRes.data || [];
     studyPlans = spRes.data || [];
     students = sRes.data || [];
+  }
+
+  function hasConfirmedGrantPrivilege(personId, categoryCode) {
+    const code = Number(categoryCode);
+    if (code < 1 || code > 4) return false;
+    return privs.some(pr =>
+      Number(pr.person_id) === Number(personId) &&
+      Number(pr.category_code) === code &&
+      pr.is_confirmed === true
+    );
   }
 
   function getOrderApps(order) {
@@ -603,7 +712,7 @@ export async function renderOrdersModule(workspace) {
       `
     });
 
-    bindPersonLinks(modal);
+    bindPersonLinks(modal, { onRefresh: async () => { await loadData(); draw(); } });
 
     if (!locked) {
       const btnAdd = modal.querySelector('#btn-add-app');
@@ -756,7 +865,7 @@ export async function renderOrdersModule(workspace) {
       title: `Сформувати картки слухачів (СКЗ) — наказ № ${order.order_number}`,
       primaryBtnText: 'СФОРМУВАТИ КАРТКИ',
       bodyHtml: `
-        <div class="info-note">Буде сформовано карток слухачів у <b>students_pv</b>: ${withoutCards.length}. Для категорій 1–4 на денній формі за кошти фізичних та/або юридичних осіб автоматично створюються записи грантів у <b>grants_finances</b>.</div>
+        <div class="info-note">Буде сформовано карток слухачів у <b>students_pv</b>: ${withoutCards.length}. Для категорій 1–4 (із підтвердженою пільгою <code>is_confirmed = true</code>) на денній формі за кошти фізичних та/або юридичних осіб автоматично створюються записи грантів у <b>grants_finances</b>.</div>
         <label class="field">Код навчальної групи *<input name="group_code" placeholder="ПВ-2026-1"></label>
         <label class="field">Дата старту навчання *<input type="date" name="study_start_date" value="${escapeHtml(order.enrollment_date || '')}"></label>
         <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date"></label>
@@ -793,7 +902,11 @@ export async function renderOrdersModule(workspace) {
           createdStudents++;
 
           const catCode = Number(app.category_code);
-          if (catCode >= 1 && catCode <= 4 && app.study_form === 'Денна' && app.funding_source?.includes('фізичних')) {
+          if (
+            app.study_form === 'Денна' &&
+            app.funding_source?.includes('фізичних') &&
+            hasConfirmedGrantPrivilege(app.person_id, catCode)
+          ) {
             const monthlyRate = 3000;
             const totalAmount = monthlyRate * duration_months;
             const aidEligible = catCode === 1 || catCode === 2;
