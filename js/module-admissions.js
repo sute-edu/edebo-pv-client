@@ -25,12 +25,78 @@ const FOURTH_SUBJECTS = [
 
 const FOREIGN_LANGUAGES = ['Англійська', 'Німецька', 'Французька', 'Іспанська'];
 
+const PROJECT_CATEGORIES_TEXT = [
+  { code: 1, text: '1) житель тимчасово окупованої Російською Федерацією території України, території активних бойових дій або території можливих бойових дій (наказ Мінрозвитку від 28.02.2025 № 376), який не зміг взяти участь у вступній кампанії;' },
+  { code: 2, text: '2) особа, позбавлена особистої свободи внаслідок збройної агресії проти України, після її звільнення;' },
+  { code: 3, text: '3) особа, звільнена з військової служби усіх категорій після 24 лютого 2022 р.;' },
+  { code: 4, text: '4) громадянин України, який проходить військову службу, має можливість, бажання і згоду командування;' },
+  { code: 5, text: '5) громадянин України, який повернувся з-за кордону;' },
+  { code: 6, text: '6) громадянин України, який перебуває за кордоном;' },
+  { code: 7, text: '7) особа, зареєстрована для участі в НМТ, яка не з’явилася на тестування (не належить до пп. 1–5);' },
+  { code: 8, text: '8) особа, яка неуспішно склала національний мультипредметний тест (НМТ);' },
+  { code: 9, text: '9) випускник останнього року навчання закладу загальної середньої освіти, професійної освіти, фахової передвищої освіти.' }
+];
+
 function personName(p) {
   return p ? [p.last_name, p.first_name, p.middle_name].filter(Boolean).join(' ') : '—';
 }
 
 function statusBadge(flag) {
   return `<span class="status-icon ${flag ? '' : 'off'}">${flag ? '✓' : '–'}</span>`;
+}
+
+function formatDateUA(dateStr) {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return String(dateStr);
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  return `${dd}.${mm}.${yyyy}`;
+}
+
+function openDocExportWindow(title, htmlContent, docFileName) {
+  const win = window.open('', '_blank', 'width=1024,height=840');
+  if (!win) {
+    alert('Дозвольте спливаючі вікна у браузері для перегляду та друку документа.');
+    return;
+  }
+  const safeName = docFileName.replace(/[^\w\u0400-\u04FF.-]+/g, '_');
+  const toolbar = `
+    <div class="no-print" style="position:sticky;top:0;z-index:100;background:#e0f7fa;border-bottom:1px solid #00acc1;padding:8px 14px;display:flex;gap:8px;justify-content:flex-end;font-family:Roboto,Arial,sans-serif;">
+      <button type="button" onclick="window.print()" style="background:#00bcd4;color:#fff;border:0;padding:6px 14px;font-weight:bold;cursor:pointer;text-transform:uppercase;font-size:12px;">ДРУКУВАТИ / ЗБЕРЕГТИ PDF</button>
+      <button type="button" id="btn-export-doc" style="background:#00acc1;color:#fff;border:0;padding:6px 14px;font-weight:bold;cursor:pointer;text-transform:uppercase;font-size:12px;">ЗАВАНТАЖИТИ .DOC</button>
+      <button type="button" onclick="window.close()" style="background:#757575;color:#fff;border:0;padding:6px 14px;font-weight:bold;cursor:pointer;text-transform:uppercase;font-size:12px;">ЗАКРИТИ</button>
+    </div>`;
+  const script = `
+    <script>
+      document.getElementById('btn-export-doc').addEventListener('click', function () {
+        var clone = document.documentElement.cloneNode(true);
+        var tb = clone.querySelector('.no-print');
+        if (tb) tb.remove();
+        var sc = clone.querySelectorAll('script');
+        sc.forEach(function (s) { s.remove(); });
+        var docHtml = '<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">' + clone.innerHTML + '</html>';
+        var blob = new Blob(['\\ufeff', docHtml], { type: 'application/msword;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = '${safeName}.doc';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      });
+    <\/script>`;
+
+  const finalHtml = htmlContent
+    .replace('<body>', `<body>${toolbar}`)
+    .replace('</body>', `${script}</body>`);
+
+  win.document.open();
+  win.document.write(finalHtml);
+  win.document.close();
+  win.document.title = title;
 }
 
 async function logAudit(moduleName, actionType, recordId, newValue, kepUsed = false) {
@@ -94,13 +160,10 @@ export async function renderAdmissionsModule(workspace, route) {
     );
   }
 
-  function hasConfirmedGrantPrivilege(personId, categoryCode) {
-    const code = Number(categoryCode);
-    if (code < 1 || code > 4) return false;
-    return privs.some(pr =>
+  function getPrivilegeDoc(personId, categoryCode) {
+    return privs.find(pr =>
       Number(pr.person_id) === Number(personId) &&
-      Number(pr.category_code) === code &&
-      pr.is_confirmed === true
+      Number(pr.category_code) === Number(categoryCode)
     );
   }
 
@@ -292,7 +355,6 @@ export async function renderAdmissionsModule(workspace, route) {
       };
     };
 
-    // Безшовне створення картки ФО прямо з вікна заяви зі збереженням draftState
     modal.querySelector('#btn-goto-persons').addEventListener('click', () => {
       const savedDraft = getDraft();
       modal.remove();
@@ -311,13 +373,10 @@ export async function renderAdmissionsModule(workspace, route) {
     btnOpenCard.addEventListener('click', () => {
       const pid = personSel.value;
       if (!pid) return;
-      const savedDraft = getDraft();
       modal.remove();
       openPersonCardModal(pid, {
         onRefresh: async () => { await loadData(); }
       });
-      // Користувач може закрити картку і повернутися до заяви, дані в БД вже оновлені
-      void savedDraft;
     });
 
     catSel.addEventListener('change', () => updateFundingHint(catSel.value));
@@ -339,128 +398,331 @@ export async function renderAdmissionsModule(workspace, route) {
     });
   }
 
-  function openEnrollOrderModal(selected) {
-    openModal({
-      title: `Включити до наказу про зарахування (${selected.length} заяв)`,
-      primaryBtnText: 'ПІДПИСАТИ КЕП ТА ВКЛЮЧИТИ',
-      bodyHtml: `
-        <label class="field">Номер наказу *<input name="order_number" placeholder="Наприклад: 125-ОД"></label>
-        <label class="field">Дата наказу *<input type="date" name="order_date"></label>
-        <label class="field">Хвиля зарахування *
-          <select name="enrollment_wave">
-            <option value="До 1 грудня">До 1 грудня</option>
-            <option value="До 1 березня">До 1 березня</option>
-          </select>
-        </label>
-        <p class="error"></p>
-      `,
-      onPrimaryClick(m) {
-        const order_number = m.querySelector('[name="order_number"]').value.trim();
-        const order_date = m.querySelector('[name="order_date"]').value;
-        const enrollment_wave = m.querySelector('[name="enrollment_wave"]').value;
-        if (!order_number || !order_date) {
-          m.querySelector('.error').textContent = 'Вкажіть номер та дату наказу.';
-          return false;
-        }
-        openKepModal(async signature => {
-          for (const app of selected) {
-            await updateRow('applications', app.id, {
-              status: 'До наказу',
-              order_number,
-              order_date,
-              enrollment_wave
-            });
-          }
-          await logAudit('applications', 'ENROLL_ORDER_KEP', order_number, `Включено ${selected.length} заяв до наказу №${order_number} від ${order_date}. КЕП: ${signature.provider}`, true);
-          await loadData();
-          draw();
-        });
-        return true;
-      }
-    });
+  /**
+   * Генерація друкованої форми «Заява про вступ на підготовче відділення»
+   * (Форма № Н-1.01.1.1, адаптована під Постанову КМУ № 1628).
+   */
+  function generateApplicationPrintForm(app) {
+    const p = persons.find(x => Number(x.id) === Number(app.person_id)) || {};
+    const priv = getPrivilegeDoc(app.person_id, app.category_code);
+    const fullName = personName(p);
+
+    const isDay = String(app.study_form || '').toLowerCase().includes('ден');
+    const isRemote = String(app.study_form || '').toLowerCase().includes('дистанц');
+    const isBudget = String(app.funding_source || '').toLowerCase().includes('бюджет');
+    const isContract = !isBudget;
+
+    const electiveStr = app.elective_subject === 'Іноземна мова' && app.elective_lang_detail
+      ? `${app.elective_subject} (${app.elective_lang_detail})`
+      : (app.elective_subject || '—');
+
+    const privDocDetails = priv
+      ? `${priv.confirm_doc_name || 'Підтвердний документ'}${priv.confirm_doc_number ? ` № ${priv.confirm_doc_number}` : ''}${priv.is_confirmed ? ' (підтверджено)' : ''}`
+      : '—';
+
+    const catItemsHtml = PROJECT_CATEGORIES_TEXT.map(item =>
+      `<div class="cb-item">${Number(app.category_code) === item.code ? '☑' : '☐'} ${escapeHtml(item.text)}</div>`
+    ).join('');
+
+    const eduTypeLower = String(p.edu_doc_type || '').toLowerCase();
+    const isEduCert = eduTypeLower.includes('довідк');
+    const isEduRegistry = !isEduCert && Boolean(p.edu_doc_number);
+
+    const passportStr = [
+      p.id_doc_type || 'Паспорт',
+      p.id_doc_series ? `серія ${p.id_doc_series}` : '',
+      p.id_doc_number ? `№ ${p.id_doc_number}` : '',
+      p.id_doc_issue_date ? `виданий ${formatDateUA(p.id_doc_issue_date)}` : '',
+      p.id_doc_issued_by || ''
+    ].filter(Boolean).join(', ') || '—';
+
+    const rnokppStr = p.rnokpp_refusal
+      ? 'відмітка про відмову'
+      : (p.rnokpp || '—');
+
+    const genderLower = String(p.gender || '').toLowerCase();
+    const isMale = genderLower.startsWith('чол');
+    const isFemale = genderLower.startsWith('жін');
+    const isUkraine = !p.citizenship || String(p.citizenship).toLowerCase().includes('україн');
+
+    const createdDateStr = formatDateUA(app.created_at || new Date().toISOString());
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Заява № ${escapeHtml(app.id)} — Форма № Н-1.01.1.1</title>
+  <style>
+    @page { size: A4; margin: 12mm 12mm 12mm 18mm; }
+    body { font-family: "Times New Roman", Times, serif; font-size: 10.5pt; line-height: 1.25; color: #000; margin: 0; padding: 0; background: #fff; }
+    .page { width: 210mm; min-height: 297mm; margin: 0 auto; padding: 12mm 12mm 12mm 18mm; box-sizing: border-box; }
+    @media print { .page { width: auto; min-height: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .approval-block { width: 58%; margin-left: auto; font-size: 9pt; text-align: left; margin-bottom: 10px; line-height: 1.2; }
+    .form-code { text-align: right; font-weight: bold; font-size: 9.5pt; margin-bottom: 10px; }
+    .header-block { width: 62%; margin-left: auto; margin-bottom: 12px; }
+    .title { text-align: center; font-weight: bold; font-size: 13pt; text-transform: uppercase; margin: 10px 0 8px 0; }
+    p { margin: 4px 0; text-align: justify; }
+    .val { font-weight: bold; text-decoration: underline; }
+    .hint { display: block; text-align: center; font-size: 8pt; color: #222; margin-top: 1px; margin-bottom: 4px; }
+    .hint-inline { font-size: 8.5pt; color: #222; }
+    .section-title { font-weight: bold; margin-top: 8px; margin-bottom: 3px; }
+    .cb-item { margin: 2px 0 2px 8px; text-align: justify; font-size: 9.5pt; }
+    table.grid { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: 9.5pt; }
+    table.grid th, table.grid td { border: 1px solid #000; padding: 3px 6px; vertical-align: top; }
+    table.grid th { text-align: center; font-weight: bold; background: #f7f7f7; }
+    .sign-table { width: 100%; border-collapse: collapse; margin-top: 14px; margin-bottom: 10px; }
+    .sign-table td { vertical-align: bottom; padding: 3px 0; }
+    .small-text { font-size: 8.8pt; line-height: 1.2; }
+    .notes { font-size: 8.5pt; line-height: 1.2; margin-top: 8px; border-top: 1px solid #000; padding-top: 5px; }
+    .notes ol { margin: 3px 0 0 16px; padding: 0; }
+    .notes li { margin-bottom: 2px; text-align: justify; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="approval-block">
+      Зразок адаптовано відповідно до<br>
+      Порядку реалізації експериментального проекту підготовки слухачів підготовчого відділення «Відкритий шлях до вищої освіти» у закладах вищої освіти,<br>
+      затвердженого постановою Кабінету Міністрів України<br>
+      від 10 грудня 2025 р. № 1628 (із змінами, внесеними постановою КМ від 20 травня 2026 р. № 635)
+    </div>
+
+    <div class="form-code">Форма № Н-1.01.1.1 (адаптована для підготовчого відділення) | Заява № ${escapeHtml(app.id)}</div>
+
+    <div class="header-block">
+      <p>Ректору <span class="val">Державного торговельно-економічного університету</span></p>
+      <span class="hint">(найменування закладу вищої освіти)</span>
+      <p>вступника <span class="val">${escapeHtml(fullName)}</span></p>
+      <span class="hint">(прізвище, власне ім’я, по батькові (за наявності))</span>
+    </div>
+
+    <div class="title">Заява</div>
+
+    <p>
+      Прошу зарахувати мене слухачем підготовчого відділення <strong>«Відкритий шлях до вищої освіти»</strong>
+      за ${isDay ? '☑' : '☐'} денною &nbsp;&nbsp; ${isRemote ? '☑' : '☐'} дистанційною формою підготовки.
+    </p>
+
+    <p>
+      <strong>Навчальний предмет на вибір:</strong> <span class="val">${escapeHtml(electiveStr)}</span><br>
+      <span class="hint-inline">(у разі обрання іноземної мови — додатково зазначається конкретна мова)</span>
+    </p>
+
+    <div class="section-title">Джерело фінансування:</div>
+    <div class="cb-item">${isBudget ? '☑' : '☐'} за рахунок коштів державного бюджету (у визначених Порядком випадках)</div>
+    <div class="cb-item">${isContract ? '☑' : '☐'} за рахунок коштів фізичних та/або юридичних осіб
+      <span class="hint-inline">(у разі навчання за денною формою для категорій, визначених пп. 1–4 п. 4 Порядку, — з правом отримання державного гранта на навчання, компенсації проживання у гуртожитку та споживчої допомоги)</span>
+    </div>
+
+    <div class="section-title">Категорія учасника експериментального проекту (відмітити відповідну):</div>
+    ${catItemsHtml}
+
+    <p style="margin-top:5px;">
+      Реквізити або відомості про надання електронних копій оригіналів документів, що підтверджують належність до зазначеної категорії:
+      <span class="val">${escapeHtml(privDocDetails)}</span>
+    </p>
+
+    <div class="section-title">Про себе повідомляю:</div>
+
+    <p>
+      Підтверджую, що раніше <strong>не навчався(лася)</strong> на підготовчому відділенні та <strong>не набував(ла)</strong> статусу здобувача вищої освіти на першому або другому рівні вищої освіти:
+      &nbsp;${app.eligibility_checked ? '☑' : '☐'} так &nbsp; ${!app.eligibility_checked ? '☑' : '☐'} ні.
+    </p>
+
+    <p>
+      <strong>Документ про освіту:</strong><br>
+      ${isEduRegistry ? '☑' : '☐'} реквізити містяться в Реєстрі документів про освіту ЄДЕБО: <span class="val">${isEduRegistry ? escapeHtml(`${p.edu_doc_type || ''} ${p.edu_doc_number || ''}`.trim()) : '________________'}</span><br>
+      ${isEduCert ? '☑' : '☐'} надано довідку про навчання на останньому році навчання: <span class="val">${isEduCert ? escapeHtml(`${p.edu_doc_type || ''} ${p.edu_doc_number || ''}`.trim()) : '________________'}</span>
+    </p>
+
+    <table class="grid">
+      <tr>
+        <th style="width: 30%;">Показник</th>
+        <th style="width: 70%;">Відомості про вступника</th>
+      </tr>
+      <tr>
+        <td>Дата народження</td>
+        <td>${escapeHtml(formatDateUA(p.birth_date))}</td>
+      </tr>
+      <tr>
+        <td>Паспортні дані</td>
+        <td>${escapeHtml(passportStr)}</td>
+      </tr>
+      <tr>
+        <td>РНОКПП (за наявності)</td>
+        <td>${escapeHtml(rnokppStr)}</td>
+      </tr>
+      <tr>
+        <td>Стать / Громадянство</td>
+        <td>${isMale ? '☑' : '☐'} чоловіча &nbsp; ${isFemale ? '☑' : '☐'} жіноча &nbsp; | &nbsp; Громадянство: ${isUkraine ? '☑ Україна' : `☐ Україна / інша: ${escapeHtml(p.citizenship || '')}`}</td>
+      </tr>
+      <tr>
+        <td>Поселення в гуртожиток</td>
+        <td>На час навчання за денною формою: ${app.needs_dormitory ? '☑ потребую &nbsp; ☐ не потребую' : '☐ потребую &nbsp; ☑ не потребую'}</td>
+      </tr>
+      <tr>
+        <td>Контактний телефон</td>
+        <td>${escapeHtml(p.phone || '—')}</td>
+      </tr>
+    </table>
+
+    <div class="small-text" style="margin-top: 8px;">
+      <p>Попереджений(а), що подання недостовірних персональних даних, даних про категорію учасника експериментального проекту, здобуту раніше освіту або непочаток навчання без поважних причин протягом 10 календарних днів від дати їх початку є підставою для скасування наказу про моє зарахування на навчання на підготовчому відділенні.</p>
+      <p>Попереджений(а) про зобов’язання подання військово-облікового документа у випадках, передбачених законодавством та Правилами прийому закладу освіти. У разі неподання військово-облікового документа надаю згоду на передавання до Міністерства оборони України персональних даних.</p>
+      <p>З Положенням про підготовче відділення, освітньою програмою підготовчого відділення, Правилами прийому та умовами надання державного гранта на навчання ознайомлений(а).</p>
+      <p>Ознайомлений(а), що обробка персональних даних (у тому числі в ЄДЕБО та через Портал «Дія» для формування сертифіката на державний грант) здійснюється відповідно до законодавства про захист персональних даних.</p>
+    </div>
+
+    <table class="sign-table">
+      <tr>
+        <td style="width: 45%;">Дата формування заяви: <b>${escapeHtml(createdDateStr)}</b></td>
+        <td style="width: 15%;"></td>
+        <td style="width: 40%; text-align: center;">
+          _________________________
+          <span class="hint">(підпис вступника / КЕП)</span>
+        </td>
+      </tr>
+    </table>
+
+    <div class="notes">
+      <strong>Примітки:</strong>
+      <ol>
+        <li>Ця форма адаптована для подання заяви на набуття статусу слухача підготовчого відділення «Відкритий шлях до вищої освіти» відповідно до Постанови КМУ від 10.12.2025 № 1628 (зі змінами від 20.05.2026 № 635).</li>
+        <li>Формат бланка — А4 (210 × 297 мм). Сформовано в ІАС «Підготовче відділення — Відкритий шлях до вищої освіти» (ДТЕУ).</li>
+      </ol>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow(
+      `Заява № ${app.id} (Форма № Н-1.01.1.1)`,
+      html,
+      `Заява_Н-1.01.1.1_${app.id}_${p.last_name || 'вступник'}`
+    );
   }
 
-  function openBatchCreateStudentsModal(selected) {
-    const orderApps = selected.filter(a => a.status === 'До наказу');
-    if (orderApps.length === 0) {
-      alert('Оберіть принаймні одну заяву у статусі «До наказу».');
+  /**
+   * Генерація «Журналу реєстрації вступників» (Форма № Н-2.01, Наказ МОН № 775 від 21.06.2023 р.)
+   * Альбомна орієнтація A4 landscape.
+   */
+  function generateRegistrationJournal(targetApps) {
+    if (!targetApps || targetApps.length === 0) {
+      alert('Немає заяв для формування журналу реєстрації.');
       return;
     }
 
-    const withoutCards = orderApps.filter(a => !hasStudentCard(a));
-    if (withoutCards.length === 0) {
-      alert('Для всіх обраних заяв картки слухачів у students_pv уже створені. Дублювання заблоковано.');
-      return;
-    }
+    const pMap = new Map(persons.map(p => [p.id, p]));
+    const spMap = new Map(studyPlans.map(sp => [sp.id, sp.plan_name]));
+    const uniquePlans = [...new Set(targetApps.map(a => spMap.get(a.study_plan_id)).filter(Boolean))];
+    const uniqueForms = [...new Set(targetApps.map(a => a.study_form).filter(Boolean))];
 
-    const skippedCount = orderApps.length - withoutCards.length;
+    const rowsHtml = targetApps.map(app => {
+      const p = pMap.get(app.person_id) || {};
+      const priv = getPrivilegeDoc(app.person_id, app.category_code);
+      const genderShort = String(p.gender || '').toLowerCase().startsWith('чол')
+        ? 'чол.'
+        : String(p.gender || '').toLowerCase().startsWith('жін') ? 'жін.' : '—';
+      const eduDoc = [p.edu_doc_type, p.edu_doc_number].filter(Boolean).join(', ') || '—';
+      const catAndFund = `Кат. ${app.category_code || '—'} / ${app.funding_source || '—'}`;
+      const subjAndBase = `${app.elective_subject || '—'}${app.elective_subject === 'Іноземна мова' && app.elective_lang_detail ? ` (${app.elective_lang_detail})` : ''}`
+        + (priv ? `; підстава: ${priv.confirm_doc_name || ''} ${priv.confirm_doc_number || ''}`.trim() : '');
+      const rejectReason = app.status === 'Відмова' ? (app.reject_reason || 'Відмовлено приймальною комісією') : '—';
+      const signOrOrder = app.status === 'До наказу' && app.order_number
+        ? `Наказ № ${app.order_number} від ${formatDateUA(app.order_date)}`
+        : '';
 
-    openModal({
-      title: `Пакетне створення карток слухачів 0 курсу (${withoutCards.length} осіб)`,
-      primaryBtnText: 'СТВОРИТИ КАРТКИ',
-      bodyHtml: `
-        <div class="info-note">Буде створено карток в <b>students_pv</b>: ${withoutCards.length}.${skippedCount ? ` (Пропущено вже існуючих: ${skippedCount}).` : ''} Для категорій 1–4 (із підтвердженою пільгою <code>is_confirmed = true</code>) на денній формі за кошти фізичних та/або юридичних осіб автоматично генерується запис гранту в <b>grants_finances</b>.</div>
-        <label class="field">Код навчальної групи *<input name="group_code" placeholder="ПВ-2026-1"></label>
-        <label class="field">Дата старту навчання *<input type="date" name="study_start_date"></label>
-        <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date"></label>
-        <p class="error"></p>
-      `,
-      async onPrimaryClick(m) {
-        const group_code = m.querySelector('[name="group_code"]').value.trim();
-        const study_start_date = m.querySelector('[name="study_start_date"]').value;
-        const planned_end_date = m.querySelector('[name="planned_end_date"]').value;
-        if (!group_code || !study_start_date || !planned_end_date) {
-          m.querySelector('.error').textContent = 'Заповніть код групи та дати навчання.';
-          return false;
-        }
+      return `
+        <tr>
+          <td style="text-align:center;">${escapeHtml(app.id)}</td>
+          <td style="text-align:center;">${escapeHtml(formatDateUA(app.created_at))}</td>
+          <td>${escapeHtml(personName(p))}</td>
+          <td style="text-align:center;">${escapeHtml(genderShort)}</td>
+          <td style="text-align:center;">${escapeHtml(formatDateUA(p.birth_date))}</td>
+          <td>${escapeHtml(eduDoc)}</td>
+          <td>${escapeHtml(catAndFund)}</td>
+          <td>${escapeHtml(subjAndBase)}</td>
+          <td>${escapeHtml(rejectReason)}</td>
+          <td>${escapeHtml(signOrOrder)}</td>
+        </tr>`;
+    }).join('');
 
-        let createdStudents = 0;
-        let createdGrants = 0;
-        for (const app of withoutCards) {
-          const sp = studyPlans.find(x => x.id === app.study_plan_id);
-          const duration_months = Number(sp?.duration_months) || 6;
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Журнал реєстрації вступників (Форма № Н-2.01)</title>
+  <style>
+    @page { size: A4 landscape; margin: 12mm; }
+    body { font-family: "Times New Roman", Times, serif; font-size: 9.5pt; color: #000; margin: 0; padding: 0; background: #fff; }
+    .page { width: 297mm; margin: 0 auto; padding: 12mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .approval { text-align: right; font-size: 8.5pt; margin-bottom: 8px; line-height: 1.2; }
+    .title { text-align: center; font-weight: bold; font-size: 13pt; margin: 8px 0 4px; text-transform: uppercase; }
+    .meta { margin: 6px 0 10px; font-size: 10pt; line-height: 1.35; }
+    table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
+    th, td { border: 1px solid #000; padding: 3px 4px; vertical-align: top; }
+    th { background: #f2f2f2; text-align: center; font-weight: bold; }
+    .notes { margin-top: 10px; font-size: 8.5pt; line-height: 1.25; }
+    .notes ol { margin: 3px 0 0 18px; padding: 0; }
+    .signs { display: flex; justify-content: space-between; margin-top: 22px; font-size: 10pt; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="approval">
+      ЗАТВЕРДЖЕНО<br>
+      Наказ Міністерства освіти і науки України<br>
+      21 червня 2023 року № 775<br>
+      <b>Форма № Н-2.01</b>
+    </div>
+    <div class="title">Журнал реєстрації вступників</div>
+    <div class="meta">
+      <div><b>Заклад освіти:</b> Державний торговельно-економічний університет</div>
+      <div><b>Підрозділ:</b> Підготовче відділення «Відкритий шлях до вищої освіти» (рівень: 0 курс)</div>
+      <div><b>Форма здобуття освіти:</b> ${escapeHtml(uniqueForms.join(', ') || 'Денна / Дистанційна')} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Освітня програма:</b> ${escapeHtml(uniquePlans.join(', ') || 'Усі програми')}</div>
+      <div><b>Кількість записів у журналі:</b> ${targetApps.length} &nbsp;&nbsp;|&nbsp;&nbsp; <b>Дата формування:</b> ${escapeHtml(formatDateUA(new Date().toISOString()))}</div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:5%;">Номер заяви</th>
+          <th style="width:7%;">Дата прийому документів</th>
+          <th style="width:16%;">Прізвище, власне ім’я, по батькові</th>
+          <th style="width:5%;">Стать</th>
+          <th style="width:7%;">Дата народження</th>
+          <th style="width:14%;">Реквізити документа про освіту</th>
+          <th style="width:14%;">Категорія пільги (1–9) та джерело фінансування</th>
+          <th style="width:13%;">Обраний 4-й предмет та підстава</th>
+          <th style="width:9%;">Причини відмови</th>
+          <th style="width:10%;">Підпис про одержання док. / відмітка про наказ</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="notes">
+      <b>Примітки:</b>
+      <ol>
+        <li>Журнал реєстрації вступників ведеться відповідно до Наказу МОН України від 21.06.2023 № 775 (адаптовано під Постанову КМУ № 1628).</li>
+        <li>Кожній зареєстрованій заяві присвоюється унікальний номер в ІАС «Підготовче відділення».</li>
+        <li>У графі 7 відображається код категорії учасника (1–9) та джерело фінансування згідно зі стандартом ЄДЕБО.</li>
+        <li>У графі 8 зазначається 4-й предмет на вибір (з уточненням іноземної мови) та реквізити підтвердного документа пільги.</li>
+        <li>Для заяв у статусі «До наказу» у графі 10 зазначаються номер і дата наказу про зарахування.</li>
+      </ol>
+    </div>
+    <div class="signs">
+      <div>Голова приймальної комісії ______________________ / ________________ /</div>
+      <div>Відповідальний секретар ______________________ / Ісіков Я. А. /</div>
+    </div>
+  </div>
+</body>
+</html>`;
 
-          const student = await insertRow('students_pv', {
-            person_id: app.person_id,
-            application_id: app.id,
-            study_plan_id: app.study_plan_id,
-            category_code: app.category_code,
-            status: 'Навчається',
-            group_code,
-            study_form: app.study_form,
-            funding_source: app.funding_source,
-            duration_months,
-            study_start_date,
-            planned_end_date
-          });
-          createdStudents++;
-
-          const catCode = Number(app.category_code);
-          if (
-            app.study_form === 'Денна' &&
-            app.funding_source?.includes('фізичних') &&
-            hasConfirmedGrantPrivilege(app.person_id, catCode)
-          ) {
-            const monthlyRate = 3000;
-            const totalAmount = monthlyRate * duration_months;
-            const aidEligible = catCode === 1 || catCode === 2;
-            await insertRow('grants_finances', {
-              student_id: student.id,
-              grant_monthly_rate: monthlyRate,
-              grant_total_amount: totalAmount,
-              diia_status: 'Очікує сертифікат Дії',
-              consumer_aid_eligible: aidEligible,
-              consumer_aid_monthly: aidEligible ? 1000 : 0
-            });
-            createdGrants++;
-          }
-        }
-        await logAudit('applications', 'BATCH_CREATE_STUDENTS', group_code, `Створено ${createdStudents} карток слухачів та ${createdGrants} записів грантів.`);
-        alert(`Успішно створено ${createdStudents} карток слухачів 0 курсу та ${createdGrants} записів грантів (ПФВ).`);
-        await loadData();
-        draw();
-      }
-    });
+    openDocExportWindow(
+      'Журнал реєстрації вступників (Форма № Н-2.01)',
+      html,
+      `Журнал_реєстрації_Н-2.01_${formatDateUA(new Date().toISOString())}`
+    );
   }
 
   function draw() {
@@ -517,9 +779,9 @@ export async function renderAdmissionsModule(workspace, route) {
         { label: 'Редагувати заяву', min: 1, max: 1, onClick: ([r]) => openApplicationModal(r) },
         { label: 'Перевести у «Допущено»', min: 1, onClick: sel => setStatus(sel, 'Допущено') },
         { label: 'Перевести у «Рекомендовано»', min: 1, onClick: sel => setStatus(sel, 'Рекомендовано') },
-        { label: 'Включити до наказу про зарахування (КЕП)', min: 1, onClick: sel => openEnrollOrderModal(sel) },
-        { label: 'Створити картки слухачів 0 курсу', min: 1, onClick: sel => openBatchCreateStudentsModal(sel) },
-        { label: 'Відмова', min: 1, onClick: sel => setStatus(sel, 'Відмова') }
+        { label: 'Відмова', min: 1, onClick: sel => setStatus(sel, 'Відмова') },
+        { label: 'Згенерувати електронну заяву вступника', min: 1, max: 1, onClick: ([r]) => generateApplicationPrintForm(r) },
+        { label: 'Сформувати журнал реєстрації вступників (Форма № Н-2.01)', min: 0, onClick: sel => generateRegistrationJournal(sel.length ? sel : rows) }
       ]
     });
 
@@ -577,34 +839,49 @@ export async function renderOrdersModule(workspace) {
     return apps.filter(a => a.order_number && a.order_number === order.order_number);
   }
 
-  function openCreateOrderModal() {
+  function getOrphanOrderNumbers() {
+    const existingNums = new Set(orders.map(o => String(o.order_number || '').trim()).filter(Boolean));
+    const orphans = new Map();
+    for (const a of apps) {
+      const num = String(a.order_number || '').trim();
+      if (a.status === 'До наказу' && num && !existingNums.has(num)) {
+        if (!orphans.has(num)) {
+          orphans.set(num, { order_number: num, order_date: a.order_date || '', enrollment_wave: a.enrollment_wave || 'До 1 грудня', funding_source: a.funding_source || 'Кошти фізичних та/або юридичних осіб', study_form: a.study_form || 'Денна', count: 0 });
+        }
+        orphans.get(num).count++;
+      }
+    }
+    return [...orphans.values()];
+  }
+
+  function openCreateOrderModal(prefill = null) {
     openModal({
       title: 'Створити наказ про зарахування',
       primaryBtnText: 'СТВОРИТИ НАКАЗ',
       wide: true,
       bodyHtml: `
         <div class="form-grid">
-          <label class="field">Номер наказу *<input name="order_number" placeholder="Наприклад: 125-ОД"></label>
-          <label class="field">Дата наказу *<input type="date" name="order_date"></label>
+          <label class="field">Номер наказу *<input name="order_number" value="${escapeHtml(prefill?.order_number || '')}" placeholder="Наприклад: 125-ОД"></label>
+          <label class="field">Дата наказу *<input type="date" name="order_date" value="${escapeHtml(prefill?.order_date || '')}"></label>
           <label class="field">Номер протоколу ПК *<input name="protocol_number" placeholder="Протокол № 12"></label>
           <label class="field">Дата протоколу *<input type="date" name="protocol_date"></label>
-          <label class="field">Дата зарахування *<input type="date" name="enrollment_date"></label>
+          <label class="field">Дата зарахування *<input type="date" name="enrollment_date" value="${escapeHtml(prefill?.order_date || '')}"></label>
           <label class="field">Хвиля зарахування *
             <select name="enrollment_wave">
-              <option value="До 1 грудня">До 1 грудня</option>
-              <option value="До 1 березня">До 1 березня</option>
+              <option value="До 1 грудня" ${prefill?.enrollment_wave === 'До 1 грудня' ? 'selected' : ''}>До 1 грудня</option>
+              <option value="До 1 березня" ${prefill?.enrollment_wave === 'До 1 березня' ? 'selected' : ''}>До 1 березня</option>
             </select>
           </label>
           <label class="field">Джерело фінансування *
             <select name="funding_source">
-              <option value="Кошти фізичних та/або юридичних осіб">Кошти фізичних та/або юридичних осіб</option>
-              <option value="Кошти державного бюджету">Кошти державного бюджету</option>
+              <option value="Кошти фізичних та/або юридичних осіб" ${!prefill?.funding_source || prefill.funding_source.includes('фізичних') ? 'selected' : ''}>Кошти фізичних та/або юридичних осіб</option>
+              <option value="Кошти державного бюджету" ${prefill?.funding_source?.includes('бюджет') ? 'selected' : ''}>Кошти державного бюджету</option>
             </select>
           </label>
           <label class="field">Форма навчання *
             <select name="study_form">
-              <option value="Денна">Денна</option>
-              <option value="Дистанційна">Дистанційна</option>
+              <option value="Денна" ${prefill?.study_form === 'Денна' ? 'selected' : ''}>Денна</option>
+              <option value="Дистанційна" ${prefill?.study_form === 'Дистанційна' ? 'selected' : ''}>Дистанційна</option>
             </select>
           </label>
           <label class="field">Посада керівника<input name="rector_position" value="Ректор"></label>
@@ -650,11 +927,18 @@ export async function renderOrdersModule(workspace) {
     });
   }
 
-  function openOrderDetailsModal(order) {
+  function openOrderDetailsModal(order, filterByOrderParams = true) {
     const pMap = new Map(persons.map(p => [p.id, p]));
     const spMap = new Map(studyPlans.map(sp => [sp.id, sp.plan_name]));
     const includedApps = getOrderApps(order);
-    const recommendedApps = apps.filter(a => a.status === 'Рекомендовано');
+    const allRecommended = apps.filter(a => a.status === 'Рекомендовано');
+    const recommendedApps = filterByOrderParams
+      ? allRecommended.filter(a =>
+          (!order.enrollment_wave || a.enrollment_wave === order.enrollment_wave) &&
+          (!order.study_form || a.study_form === order.study_form) &&
+          (!order.funding_source || a.funding_source === order.funding_source)
+        )
+      : allRecommended;
     const locked = Boolean(order.cards_generated);
 
     const includedRowsHtml = includedApps.map(a => `
@@ -667,8 +951,15 @@ export async function renderOrdersModule(workspace) {
         <td>${locked ? '—' : `<button type="button" class="btn small secondary btn-remove-app" data-app-id="${escapeHtml(a.id)}">ВИЛУЧИТИ</button>`}</td>
       </tr>`).join('') || '<tr><td colspan="6">У наказі ще немає включених заяв</td></tr>';
 
-    const addOptionsHtml = recommendedApps.map(a =>
-      `<option value="${escapeHtml(a.id)}">[#${a.id}] ${escapeHtml(personName(pMap.get(a.person_id)))} — ${escapeHtml(spMap.get(a.study_plan_id) || '')}</option>`).join('');
+    const recRowsHtml = recommendedApps.map(a => `
+      <tr>
+        <td class="check-col"><input type="checkbox" class="rec-check" value="${escapeHtml(a.id)}"></td>
+        <td>${escapeHtml(a.id)}</td>
+        <td><button type="button" class="person-link" data-person-id="${escapeHtml(a.person_id)}">${escapeHtml(personName(pMap.get(a.person_id)))}</button></td>
+        <td>${escapeHtml(a.category_code || '—')}</td>
+        <td>${escapeHtml(spMap.get(a.study_plan_id) || '—')}</td>
+        <td>${escapeHtml(a.study_form || '—')} / ${escapeHtml(a.enrollment_wave || '—')}</td>
+      </tr>`).join('') || '<tr><td colspan="6">Рекомендованих заяв за вибраними параметрами немає</td></tr>';
 
     const modal = openModal({
       title: `Склад наказу № ${order.order_number} від ${order.order_date}`,
@@ -691,13 +982,29 @@ export async function renderOrdersModule(workspace) {
         </div>
         ${!locked ? `
         <div class="card-section">
-          <div class="card-section-title">Додати заяву у статусі «Рекомендовано»</div>
-          <div class="card-section-body" style="display:flex;gap:8px;align-items:center;">
-            <select id="sel-add-app" style="flex:1;padding:4px;border:1px solid #bdbdbd;">
-              <option value="">— оберіть рекомендовану заяву —</option>
-              ${addOptionsHtml}
-            </select>
-            <button type="button" class="btn small" id="btn-add-app">ДОДАТИ ДО НАКАЗУ</button>
+          <div class="card-section-title" style="display:flex;justify-content:space-between;align-items:center;">
+            <span>Пакетне включення заяв у статусі «Рекомендовано» (${recommendedApps.length})</span>
+            <label style="font-weight:400;cursor:pointer;">
+              <input type="checkbox" id="chk-filter-order" ${filterByOrderParams ? 'checked' : ''}> Тільки за параметрами наказу
+            </label>
+          </div>
+          <div class="card-section-body">
+            <div style="margin-bottom:6px;display:flex;justify-content:flex-end;">
+              <button type="button" class="btn small" id="btn-batch-add-apps" disabled>ВКЛЮЧИТИ ОБРАНІ ДО НАКАЗУ (0)</button>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th class="check-col"><input type="checkbox" id="rec-check-all" aria-label="Вибрати всі"></th>
+                  <th>ID</th>
+                  <th>ПІБ особи</th>
+                  <th>Кат.</th>
+                  <th>Освітня програма</th>
+                  <th>Форма / Хвиля</th>
+                </tr>
+              </thead>
+              <tbody>${recRowsHtml}</tbody>
+            </table>
           </div>
         </div>` : ''}
         <div class="card-section">
@@ -715,20 +1022,50 @@ export async function renderOrdersModule(workspace) {
     bindPersonLinks(modal, { onRefresh: async () => { await loadData(); draw(); } });
 
     if (!locked) {
-      const btnAdd = modal.querySelector('#btn-add-app');
-      btnAdd?.addEventListener('click', async () => {
-        const appId = modal.querySelector('#sel-add-app').value;
-        if (!appId) { alert('Оберіть заяву зі списку.'); return; }
-        await updateRow('applications', Number(appId), {
-          status: 'До наказу',
-          order_number: order.order_number,
-          order_date: order.order_date,
-          enrollment_wave: order.enrollment_wave
+      const chkFilter = modal.querySelector('#chk-filter-order');
+      const chkAll = modal.querySelector('#rec-check-all');
+      const btnBatchAdd = modal.querySelector('#btn-batch-add-apps');
+      const getChecked = () => [...modal.querySelectorAll('.rec-check:checked')];
+
+      const refreshBtn = () => {
+        const count = getChecked().length;
+        btnBatchAdd.disabled = count === 0;
+        btnBatchAdd.textContent = `ВКЛЮЧИТИ ОБРАНІ ДО НАКАЗУ (${count})`;
+      };
+
+      chkFilter?.addEventListener('change', () => {
+        openOrderDetailsModal(order, chkFilter.checked);
+      });
+
+      chkAll?.addEventListener('change', () => {
+        modal.querySelectorAll('.rec-check').forEach(c => { c.checked = chkAll.checked; });
+        refreshBtn();
+      });
+
+      modal.querySelectorAll('.rec-check').forEach(c => {
+        c.addEventListener('change', () => {
+          const all = modal.querySelectorAll('.rec-check');
+          chkAll.checked = all.length > 0 && getChecked().length === all.length;
+          refreshBtn();
         });
-        await logAudit('enrollment_orders', 'ADD_APP_TO_ORDER', order.id, `Додано заяву ID ${appId} до наказу №${order.order_number}`);
+      });
+
+      btnBatchAdd?.addEventListener('click', async () => {
+        const ids = getChecked().map(c => Number(c.value));
+        if (ids.length === 0) return;
+        btnBatchAdd.disabled = true;
+        for (const appId of ids) {
+          await updateRow('applications', appId, {
+            status: 'До наказу',
+            order_number: order.order_number,
+            order_date: order.order_date,
+            enrollment_wave: order.enrollment_wave
+          });
+        }
+        await logAudit('enrollment_orders', 'BATCH_ADD_APPS_TO_ORDER', order.id, `Пакетно додано ${ids.length} заяв до наказу №${order.order_number}`);
         await loadData();
         draw();
-        openOrderDetailsModal(order);
+        openOrderDetailsModal(order, filterByOrderParams);
       });
 
       modal.querySelectorAll('.btn-remove-app').forEach(btn => {
@@ -742,7 +1079,7 @@ export async function renderOrdersModule(workspace) {
           await logAudit('enrollment_orders', 'REMOVE_APP_FROM_ORDER', order.id, `Вилучено заяву ID ${appId} із наказу №${order.order_number}`);
           await loadData();
           draw();
-          openOrderDetailsModal(order);
+          openOrderDetailsModal(order, filterByOrderParams);
         });
       });
     }
@@ -936,6 +1273,31 @@ export async function renderOrdersModule(workspace) {
     titleEl.className = 'page-title';
     titleEl.textContent = pageTitle;
 
+    const orphans = getOrphanOrderNumbers();
+    const nodes = [titleEl];
+
+    if (orphans.length > 0) {
+      const warnBox = document.createElement('div');
+      warnBox.className = 'warn-note';
+      warnBox.style.margin = '4px 0';
+      warnBox.innerHTML = `
+        <b>Виявлено «завислі» заяви у статусі «До наказу», номер наказу яких відсутній у реєстрі наказів:</b>
+        ${orphans.map(o => `
+          <div style="margin-top:4px;display:flex;align-items:center;gap:8px;">
+            <span>Наказ <b>№ ${escapeHtml(o.order_number)}</b> (заяв: ${o.count})</span>
+            <button type="button" class="btn small btn-create-orphan-order" data-num="${escapeHtml(o.order_number)}">СТВОРИТИ НАКАЗ ПІД ЦЕЙ НОМЕР</button>
+          </div>
+        `).join('')}
+      `;
+      warnBox.querySelectorAll('.btn-create-orphan-order').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const prefill = orphans.find(x => x.order_number === btn.dataset.num);
+          openCreateOrderModal(prefill);
+        });
+      });
+      nodes.push(warnBox);
+    }
+
     const table = renderEdeboTable({
       title: pageTitle,
       columns: [
@@ -978,7 +1340,8 @@ export async function renderOrdersModule(workspace) {
       ]
     });
 
-    workspace.replaceChildren(titleEl, table);
+    nodes.push(table);
+    workspace.replaceChildren(...nodes);
   }
 
   await loadData();
