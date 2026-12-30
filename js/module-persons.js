@@ -154,6 +154,7 @@ export function openPersonFormModal({ row = null, categories = [], onSaved } = {
       const rnokpp_refusal = m.querySelector('[name="rnokpp_refusal"]').checked;
 
       if (!last_name || !first_name || !birth_date || !id_doc_number || !edu_doc_type) {
+        errEl.style.color = '#d32f2f';
         errEl.textContent = 'Заповніть обов’язкові поля: Прізвище, Ім’я, Дата народження, Номер документа, Тип документа про освіту.';
         return false;
       }
@@ -199,11 +200,15 @@ export function openPersonFormModal({ row = null, categories = [], onSaved } = {
     }
   });
 
-  modal.querySelector('#btn-translit').addEventListener('click', () => {
+  modal.querySelector('#btn-translit').addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
     modal.querySelector('[name="last_name_en"]').value = transliterateUa(modal.querySelector('[name="last_name"]').value);
     modal.querySelector('[name="first_name_en"]').value = transliterateUa(modal.querySelector('[name="first_name"]').value);
   });
-  modal.querySelector('#btn-check-rnokpp').addEventListener('click', () => {
+  modal.querySelector('#btn-check-rnokpp').addEventListener('click', e => {
+    e.preventDefault();
+    e.stopPropagation();
     const code = modal.querySelector('[name="rnokpp"]').value.trim();
     const errEl = modal.querySelector('#person-form-error');
     if (isValidRnokppCode(code)) {
@@ -300,7 +305,6 @@ export async function renderPersonsModule(workspace, route) {
           return false;
         }
 
-        // Захист від дублювання однакових пільгових категорій у цієї особи
         const duplicate = privList.some(pr =>
           Number(pr.person_id) === Number(person.id) &&
           Number(pr.category_code) === category_code &&
@@ -386,7 +390,6 @@ export async function renderPersonsModule(workspace, route) {
     let table;
 
     if (onlyPrivileged) {
-      // Режим #privileged: кожен запис пільги окремим рядком із повними реквізитами
       const filteredPrivs = privList.filter(pr => {
         if (!q) return true;
         const p = pMap.get(pr.person_id);
