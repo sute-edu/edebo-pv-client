@@ -55,6 +55,17 @@ function formatDateUA(dateStr) {
   return `${dd}.${mm}.${yyyy}`;
 }
 
+function addMonthsToDate(dateStr, months) {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '';
+  d.setMonth(d.getMonth() + Number(months || 6));
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function openDocExportWindow(title, htmlContent, docFileName) {
   const win = window.open('', '_blank', 'width=1024,height=840');
   if (!win) {
@@ -113,6 +124,10 @@ async function logAudit(moduleName, actionType, recordId, newValue, kepUsed = fa
     // не блокує основну дію
   }
 }
+
+/* SQL-підказка для Supabase (виконати один раз у SQL Editor):
+   ALTER TABLE applications ADD COLUMN IF NOT EXISTS originals_submitted BOOLEAN DEFAULT FALSE;
+*/
 
 export async function renderAdmissionsModule(workspace, route) {
   const pageTitle = route === 'contracts'
@@ -355,7 +370,9 @@ export async function renderAdmissionsModule(workspace, route) {
       };
     };
 
-    modal.querySelector('#btn-goto-persons').addEventListener('click', () => {
+    modal.querySelector('#btn-goto-persons').addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
       const savedDraft = getDraft();
       modal.remove();
 
@@ -370,7 +387,9 @@ export async function renderAdmissionsModule(workspace, route) {
       });
     });
 
-    btnOpenCard.addEventListener('click', () => {
+    btnOpenCard.addEventListener('click', e => {
+      e.preventDefault();
+      e.stopPropagation();
       const pid = personSel.value;
       if (!pid) return;
       modal.remove();
@@ -394,6 +413,93 @@ export async function renderAdmissionsModule(workspace, route) {
       const { data: existing } = await supabase.from('students_pv').select('id').eq('person_id', personSel.value);
       if (existing && existing.length > 0) {
         checkMsg.innerHTML = `<div class="warn-note" style="color:#d32f2f;">Знайдено існуючу картку слухача ПВ (ID: ${existing[0].id})!</div>`;
+      }
+    });
+  }
+
+  /**
+   * Позначка «Подано оригінали документів» (ОД) — блокуюча для наказу.
+   */
+  function openOriginalsSubmittedModal(selected) {
+    const allowed = selected.filter(a => a.status === 'Рекомендовано' || a.status === 'Допущено');
+    if (allowed.length === 0) {
+      alert('Позначку «Подано оригінали документів» можна встановлювати лише для заяв у статусі «Допущено» або «Рекомендовано».');
+      return;
+    }
+
+    const allChecked = allowed.every(a => a.originals_submitted === true);
+    openModal({
+      title: `Подано оригінали документів (${allowed.length} заяв)`,
+      primaryBtnText: 'ЗБЕРЕГТИ',
+      bodyHtml: `
+        <div class="info-note">Обрано заяв для оновлення: <b>${allowed.length}</b> (у статусі «Допущено» / «Рекомендовано»).</div>
+        <label class="checkbox-inline" style="margin:10px 0;">
+          <input type="checkbox" name="originals_submitted" ${allChecked ? 'checked' : ''}>
+          <b>Подано оригінали документів</b>
+        </label>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const val = m.querySelector('[name="originals_submitted"]').checked;
+        for (const a of allowed) {
+          await updateRow('applications', a.id, { originals_submitted: val });
+          await logAudit(
+            'applications',
+            'ORIGINALS_SUBMITTED',
+            a.id,
+            `Позначка «ОД» для заяви № ${a.id}: ${val ? 'Так' : 'Ні'}`
+          );
+        }
+        await loadData();
+        draw();
+      }
+    });
+  }
+
+  /**
+   * Анулювати останній статус заяви (відкат на 1 крок назад за логікою ЄДЕБО).
+   */
+  function openRollbackStatusModal(app) {
+    let prevStatus = null;
+    if (app.status === 'До наказу') {
+      if (hasStudentCard(app)) {
+        alert('Анулювання статусу «До наказу» категорично заборонено: по заяві вже сформовано картку слухача (СКЗ).');
+        return;
+      }
+      prevStatus = 'Рекомендовано';
+    } else if (app.status === 'Рекомендовано') {
+      prevStatus = 'Допущено';
+    } else if (app.status === 'Допущено' || app.status === 'Відмова') {
+      prevStatus = 'Зареєстровано';
+    } else if (app.status === 'Зареєстровано' || app.status === 'Затримано') {
+      prevStatus = 'Заява надійшла з сайту';
+    } else {
+      alert('Початковий статус заяви не може бути анульований.');
+      return;
+    }
+
+    openModal({
+      title: 'Анулювати останній статус',
+      primaryBtnText: 'ПІДТВЕРДИТИ',
+      bodyHtml: `
+        <p>Ви дійсно бажаєте анулювати поточний статус <b>"${escapeHtml(app.status)}"</b> та повернути заяву <b>№ ${escapeHtml(app.id)}</b> у статус <b>"${escapeHtml(prevStatus)}"</b>?</p>
+        ${app.status === 'До наказу' ? '<div class="warn-note" style="margin-top:8px;">Увага: номер і дата наказу будуть очищені.</div>' : ''}
+      `,
+      async onPrimaryClick() {
+        const patch = { status: prevStatus };
+        if (app.status === 'До наказу') {
+          patch.order_number = null;
+          patch.order_date = null;
+        }
+        await updateRow('applications', app.id, patch);
+        await logAudit(
+          'applications',
+          'ROLLBACK_STATUS',
+          app.id,
+          `Анульовано статус «${app.status}» -> повернуто у «${prevStatus}»`
+        );
+        await loadData();
+        draw();
       }
     });
   }
@@ -758,6 +864,7 @@ export async function renderAdmissionsModule(workspace, route) {
       title: pageTitle,
       columns: [
         { key: 'id', label: 'ID' },
+        { key: 'originals_submitted', label: 'ОД', render: r => statusBadge(r.originals_submitted === true) },
         { key: 'skz', label: 'СКЗ', render: r => statusBadge(hasStudentCard(r)) },
         { key: 'person_id', label: 'ПІБ вступника', render: r => {
           const p = pMap.get(r.person_id);
@@ -779,6 +886,8 @@ export async function renderAdmissionsModule(workspace, route) {
         { label: 'Редагувати заяву', min: 1, max: 1, onClick: ([r]) => openApplicationModal(r) },
         { label: 'Перевести у «Допущено»', min: 1, onClick: sel => setStatus(sel, 'Допущено') },
         { label: 'Перевести у «Рекомендовано»', min: 1, onClick: sel => setStatus(sel, 'Рекомендовано') },
+        { label: 'Подано оригінали документів', min: 1, onClick: sel => openOriginalsSubmittedModal(sel) },
+        { label: 'Анулювати останній статус', min: 1, max: 1, onClick: ([r]) => openRollbackStatusModal(r) },
         { label: 'Відмова', min: 1, onClick: sel => setStatus(sel, 'Відмова') },
         { label: 'Згенерувати електронну заяву вступника', min: 1, max: 1, onClick: ([r]) => generateApplicationPrintForm(r) },
         { label: 'Сформувати журнал реєстрації вступників (Форма № Н-2.01)', min: 0, onClick: sel => generateRegistrationJournal(sel.length ? sel : rows) }
@@ -951,15 +1060,21 @@ export async function renderOrdersModule(workspace) {
         <td>${locked ? '—' : `<button type="button" class="btn small secondary btn-remove-app" data-app-id="${escapeHtml(a.id)}">ВИЛУЧИТИ</button>`}</td>
       </tr>`).join('') || '<tr><td colspan="6">У наказі ще немає включених заяв</td></tr>';
 
-    const recRowsHtml = recommendedApps.map(a => `
-      <tr>
-        <td class="check-col"><input type="checkbox" class="rec-check" value="${escapeHtml(a.id)}"></td>
+    const recRowsHtml = recommendedApps.map(a => {
+      const hasOD = a.originals_submitted === true;
+      return `
+      <tr class="${hasOD ? '' : 'inactive'}">
+        <td class="check-col">
+          <input type="checkbox" class="rec-check" value="${escapeHtml(a.id)}" ${hasOD ? '' : 'disabled title="Не подано оригінали документів (ОД)"'}>
+        </td>
         <td>${escapeHtml(a.id)}</td>
+        <td>${statusBadge(hasOD)}${hasOD ? '' : ' <span style="color:#d32f2f;font-size:11px;">(немає ОД)</span>'}</td>
         <td><button type="button" class="person-link" data-person-id="${escapeHtml(a.person_id)}">${escapeHtml(personName(pMap.get(a.person_id)))}</button></td>
         <td>${escapeHtml(a.category_code || '—')}</td>
         <td>${escapeHtml(spMap.get(a.study_plan_id) || '—')}</td>
         <td>${escapeHtml(a.study_form || '—')} / ${escapeHtml(a.enrollment_wave || '—')}</td>
-      </tr>`).join('') || '<tr><td colspan="6">Рекомендованих заяв за вибраними параметрами немає</td></tr>';
+      </tr>`;
+    }).join('') || '<tr><td colspan="7">Рекомендованих заяв за вибраними параметрами немає</td></tr>';
 
     const modal = openModal({
       title: `Склад наказу № ${order.order_number} від ${order.order_date}`,
@@ -989,6 +1104,7 @@ export async function renderOrdersModule(workspace) {
             </label>
           </div>
           <div class="card-section-body">
+            <div class="info-note">Включити до наказу можна лише заяви з позначкою <b>«Подано оригінали документів» (ОД)</b>.</div>
             <div style="margin-bottom:6px;display:flex;justify-content:flex-end;">
               <button type="button" class="btn small" id="btn-batch-add-apps" disabled>ВКЛЮЧИТИ ОБРАНІ ДО НАКАЗУ (0)</button>
             </div>
@@ -997,6 +1113,7 @@ export async function renderOrdersModule(workspace) {
                 <tr>
                   <th class="check-col"><input type="checkbox" id="rec-check-all" aria-label="Вибрати всі"></th>
                   <th>ID</th>
+                  <th>ОД</th>
                   <th>ПІБ особи</th>
                   <th>Кат.</th>
                   <th>Освітня програма</th>
@@ -1025,7 +1142,8 @@ export async function renderOrdersModule(workspace) {
       const chkFilter = modal.querySelector('#chk-filter-order');
       const chkAll = modal.querySelector('#rec-check-all');
       const btnBatchAdd = modal.querySelector('#btn-batch-add-apps');
-      const getChecked = () => [...modal.querySelectorAll('.rec-check:checked')];
+      const getEnabledChecks = () => [...modal.querySelectorAll('.rec-check:not(:disabled)')];
+      const getChecked = () => [...modal.querySelectorAll('.rec-check:checked:not(:disabled)')];
 
       const refreshBtn = () => {
         const count = getChecked().length;
@@ -1038,19 +1156,21 @@ export async function renderOrdersModule(workspace) {
       });
 
       chkAll?.addEventListener('change', () => {
-        modal.querySelectorAll('.rec-check').forEach(c => { c.checked = chkAll.checked; });
+        getEnabledChecks().forEach(c => { c.checked = chkAll.checked; });
         refreshBtn();
       });
 
       modal.querySelectorAll('.rec-check').forEach(c => {
         c.addEventListener('change', () => {
-          const all = modal.querySelectorAll('.rec-check');
+          const all = getEnabledChecks();
           chkAll.checked = all.length > 0 && getChecked().length === all.length;
           refreshBtn();
         });
       });
 
-      btnBatchAdd?.addEventListener('click', async () => {
+      btnBatchAdd?.addEventListener('click', async e => {
+        e.preventDefault();
+        e.stopPropagation();
         const ids = getChecked().map(c => Number(c.value));
         if (ids.length === 0) return;
         btnBatchAdd.disabled = true;
@@ -1069,7 +1189,9 @@ export async function renderOrdersModule(workspace) {
       });
 
       modal.querySelectorAll('.btn-remove-app').forEach(btn => {
-        btn.addEventListener('click', async () => {
+        btn.addEventListener('click', async e => {
+          e.preventDefault();
+          e.stopPropagation();
           const appId = btn.dataset.appId;
           await updateRow('applications', Number(appId), {
             status: 'Рекомендовано',
@@ -1177,6 +1299,10 @@ export async function renderOrdersModule(workspace) {
     win.document.close();
   }
 
+  /**
+   * Сформувати картки слухачів (СКЗ) за стандартом ЄДЕБО (стор. 53–54 Керівництва):
+   * без поля коду групи (group_code залишається NULL).
+   */
   function openGenerateCardsFromOrderModal(order) {
     if (!order.kep_vo_signed || !order.kep_rector_signed) {
       alert('Формування карток слухачів (СКЗ) доступне лише після підписання наказу обома КЕП (КЕП ВО та КЕП Керівника).');
@@ -1198,30 +1324,37 @@ export async function renderOrdersModule(workspace) {
       return;
     }
 
+    // Автоматичний розрахунок планової дати завершення за першою освітньою програмою в наказі
+    const firstPlan = studyPlans.find(x => Number(x.id) === Number(withoutCards[0]?.study_plan_id));
+    const defaultDuration = Number(firstPlan?.duration_months) || 6;
+    const defaultStartDate = order.enrollment_date || new Date().toISOString().slice(0, 10);
+    const defaultEndDate = addMonthsToDate(defaultStartDate, defaultDuration);
+
     openModal({
       title: `Сформувати картки слухачів (СКЗ) — наказ № ${order.order_number}`,
       primaryBtnText: 'СФОРМУВАТИ КАРТКИ',
       bodyHtml: `
-        <div class="info-note">Буде сформовано карток слухачів у <b>students_pv</b>: ${withoutCards.length}. Для категорій 1–4 (із підтвердженою пільгою <code>is_confirmed = true</code>) на денній формі за кошти фізичних та/або юридичних осіб автоматично створюються записи грантів у <b>grants_finances</b>.</div>
-        <label class="field">Код навчальної групи *<input name="group_code" placeholder="ПВ-2026-1"></label>
-        <label class="field">Дата старту навчання *<input type="date" name="study_start_date" value="${escapeHtml(order.enrollment_date || '')}"></label>
-        <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date"></label>
+        <div class="info-note">
+          Буде сформовано карток слухачів у <b>students_pv</b>: <b>${withoutCards.length}</b> (у статусі «Навчається», без розподілу по групах — <code>group_code = NULL</code>).<br>
+          Для категорій 1–4 (із підтвердженою пільгою <code>is_confirmed = true</code>) на денній формі за кошти фізичних та/або юридичних осіб автоматично створюються записи грантів у <b>grants_finances</b>.
+        </div>
+        <label class="field">Дата початку навчання *<input type="date" name="study_start_date" value="${escapeHtml(defaultStartDate)}"></label>
+        <label class="field">Планова дата завершення навчання *<input type="date" name="planned_end_date" value="${escapeHtml(defaultEndDate)}"></label>
         <p class="error"></p>
       `,
       async onPrimaryClick(m) {
-        const group_code = m.querySelector('[name="group_code"]').value.trim();
         const study_start_date = m.querySelector('[name="study_start_date"]').value;
         const planned_end_date = m.querySelector('[name="planned_end_date"]').value;
-        if (!group_code || !study_start_date || !planned_end_date) {
-          m.querySelector('.error').textContent = 'Заповніть код групи та дати навчання.';
+        if (!study_start_date || !planned_end_date) {
+          m.querySelector('.error').textContent = 'Заповніть дату початку та планову дату завершення навчання.';
           return false;
         }
 
         let createdStudents = 0;
         let createdGrants = 0;
         for (const app of withoutCards) {
-          const sp = studyPlans.find(x => x.id === app.study_plan_id);
-          const duration_months = Number(sp?.duration_months) || 6;
+          const sp = studyPlans.find(x => Number(x.id) === Number(app.study_plan_id));
+          const duration_months = Number(sp?.duration_months) || defaultDuration;
 
           const student = await insertRow('students_pv', {
             person_id: app.person_id,
@@ -1229,7 +1362,7 @@ export async function renderOrdersModule(workspace) {
             study_plan_id: app.study_plan_id,
             category_code: app.category_code,
             status: 'Навчається',
-            group_code,
+            group_code: null,
             study_form: app.study_form,
             funding_source: app.funding_source,
             duration_months,
@@ -1260,8 +1393,8 @@ export async function renderOrdersModule(workspace) {
         }
 
         await updateRow('enrollment_orders', order.id, { cards_generated: true });
-        await logAudit('enrollment_orders', 'GENERATE_SKZ', order.id, `Наказ №${order.order_number}: створено ${createdStudents} карток слухачів та ${createdGrants} записів грантів.`);
-        alert(`СКЗ виконано: створено ${createdStudents} карток слухачів та ${createdGrants} записів грантів.`);
+        await logAudit('enrollment_orders', 'GENERATE_SKZ', order.id, `Наказ №${order.order_number}: створено ${createdStudents} карток слухачів (group_code=NULL) та ${createdGrants} записів грантів.`);
+        alert(`СКЗ виконано: створено ${createdStudents} карток слухачів (нерозподілений потік) та ${createdGrants} записів грантів.`);
         await loadData();
         draw();
       }
