@@ -42,6 +42,192 @@ function getFullName(p) {
   return [p.last_name, p.first_name, p.middle_name].filter(Boolean).join(' ');
 }
 
+async function logPersonAudit(actionType, recordId, newValue, kepUsed = false) {
+  try {
+    await insertRow('audit_logs', {
+      module_name: 'physical_persons',
+      record_id: String(recordId),
+      action_type: actionType,
+      new_value: newValue,
+      user_full_name: 'Ісіков Ярослав Андрійович',
+      kep_signature_used: kepUsed
+    });
+  } catch {
+    // Журнал аудиту не блокує основну операцію
+  }
+}
+
+/**
+ * Універсальне модальне вікно створення / редагування фізичної особи.
+ * Використовується як у модулі «Фізичні особи», так і безшовно з форми заяви.
+ */
+export function openPersonFormModal({ row = null, categories = [], onSaved } = {}) {
+  const catOptions = (categories || []).map(c =>
+    `<option value="${escapeHtml(c.code)}">${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
+  const eduTypeOptions = DEFAULT_EDU_DOC_TYPES.map(t =>
+    `<option value="${escapeHtml(t)}" ${(row?.edu_doc_type || DEFAULT_EDU_DOC_TYPES[0]) === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
+
+  const modal = openModal({
+    title: row ? `Редагувати картку ФО (ID: ${row.id})` : 'Додати особу (Розділ 6 ЄДЕБО)',
+    primaryBtnText: 'ЗБЕРЕГТИ',
+    wide: true,
+    bodyHtml: `
+      <div class="card-section">
+        <div class="card-section-title">1. ПІБ (українською та англійською)</div>
+        <div class="card-section-body">
+          <div class="form-grid-3">
+            <label class="field">Прізвище (укр) *<input name="last_name" value="${escapeHtml(row?.last_name)}"></label>
+            <label class="field">Ім'я (укр) *<input name="first_name" value="${escapeHtml(row?.first_name)}"></label>
+            <label class="field">По батькові<input name="middle_name" value="${escapeHtml(row?.middle_name)}"></label>
+          </div>
+          <div class="form-grid-3">
+            <label class="field">Прізвище (англ)<input name="last_name_en" value="${escapeHtml(row?.last_name_en)}"></label>
+            <label class="field">Ім'я (англ)<input name="first_name_en" value="${escapeHtml(row?.first_name_en)}"></label>
+            <div style="display:flex;align-items:flex-end;padding-bottom:12px;">
+              <button type="button" class="btn small secondary" id="btn-translit">ТРАНСЛІТЕРУВАТИ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">2. Основні персональні дані</div>
+        <div class="card-section-body form-grid-3">
+          <label class="field">Дата народження *<input type="date" name="birth_date" value="${escapeHtml(row?.birth_date)}"></label>
+          <label class="field">Стать
+            <select name="gender">
+              <option value="Чоловіча" ${row?.gender === 'Чоловіча' ? 'selected' : ''}>Чоловіча</option>
+              <option value="Жіноча" ${row?.gender === 'Жіноча' ? 'selected' : ''}>Жіноча</option>
+            </select>
+          </label>
+          <label class="field">Громадянство<input name="citizenship" value="${escapeHtml(row?.citizenship || 'Україна')}"></label>
+          <label class="field">Телефон<input name="phone" value="${escapeHtml(row?.phone)}" placeholder="+380..."></label>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">3. Ідентифікатори</div>
+        <div class="card-section-body form-grid-3">
+          <label class="field">РНОКПП (10 цифр)<input name="rnokpp" maxlength="10" value="${escapeHtml(row?.rnokpp)}"></label>
+          <label class="field">УНЗР<input name="unzr" value="${escapeHtml(row?.unzr)}" placeholder="РРРРММДД-ХХХХХ"></label>
+          <div style="display:flex;flex-direction:column;justify-content:center;">
+            <label class="checkbox-inline"><input type="checkbox" name="rnokpp_refusal" ${row?.rnokpp_refusal ? 'checked' : ''}> Відмова від РНОКПП</label>
+            <button type="button" class="btn small secondary" id="btn-check-rnokpp">ПЕРЕВІРИТИ РНОКПП</button>
+          </div>
+        </div>
+      </div>
+      <div class="card-section">
+        <div class="card-section-title">4. Документи особи</div>
+        <div class="card-section-body form-grid-3">
+          <label class="field">Тип документа
+            <select name="id_doc_type">
+              <option value="ID-картка" ${row?.id_doc_type === 'ID-картка' ? 'selected' : ''}>ID-картка</option>
+              <option value="Паспорт-книжечка" ${row?.id_doc_type === 'Паспорт-книжечка' ? 'selected' : ''}>Паспорт-книжечка</option>
+              <option value="Свідоцтво про народження" ${row?.id_doc_type === 'Свідоцтво про народження' ? 'selected' : ''}>Свідоцтво про народження</option>
+            </select>
+          </label>
+          <label class="field">Серія<input name="id_doc_series" value="${escapeHtml(row?.id_doc_series)}"></label>
+          <label class="field">Номер документа *<input name="id_doc_number" value="${escapeHtml(row?.id_doc_number)}"></label>
+          <label class="field">Дата видачі<input type="date" name="id_doc_issue_date" value="${escapeHtml(row?.id_doc_issue_date)}"></label>
+          <label class="field">Орган видачі<input name="id_doc_issued_by" value="${escapeHtml(row?.id_doc_issued_by)}"></label>
+          <label class="field">Номер док. про освіту<input name="edu_doc_number" value="${escapeHtml(row?.edu_doc_number)}"></label>
+        </div>
+        <div class="card-section-body" style="padding-top:0;">
+          <label class="field">Тип документа про освіту *
+            <select name="edu_doc_type">${eduTypeOptions}</select>
+          </label>
+        </div>
+      </div>
+      ${!row ? `
+      <div class="card-section">
+        <div class="card-section-title">5. Прив'язка пільгової категорії (необов'язково)</div>
+        <div class="card-section-body form-grid-3">
+          <label class="field">Категорія (1–9 за п. 4 Постанови № 1628)
+            <select name="priv_category_code">
+              <option value="">— без пільги —</option>
+              ${catOptions}
+            </select>
+          </label>
+          <label class="field">Назва підтвердного документа<input name="priv_doc_name" placeholder="Довідка / Посвідчення"></label>
+          <label class="field">Номер підтвердного документа<input name="priv_doc_number"></label>
+        </div>
+      </div>` : ''}
+      <p class="error" id="person-form-error"></p>
+    `,
+    async onPrimaryClick(m) {
+      const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
+      const errEl = m.querySelector('#person-form-error');
+      const last_name = val('last_name');
+      const first_name = val('first_name');
+      const birth_date = val('birth_date');
+      const id_doc_number = val('id_doc_number');
+      const edu_doc_type = val('edu_doc_type');
+      const rnokpp = val('rnokpp');
+      const rnokpp_refusal = m.querySelector('[name="rnokpp_refusal"]').checked;
+
+      if (!last_name || !first_name || !birth_date || !id_doc_number || !edu_doc_type) {
+        errEl.textContent = 'Заповніть обов’язкові поля: Прізвище, Ім’я, Дата народження, Номер документа, Тип документа про освіту.';
+        return false;
+      }
+      const rnokpp_status = (!rnokpp_refusal && rnokpp)
+        ? (isValidRnokpp(rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ')
+        : 'НЕ ПЕРЕВІРЯВСЯ';
+
+      const payload = {
+        last_name, first_name, middle_name: val('middle_name') || null,
+        last_name_en: val('last_name_en') || null, first_name_en: val('first_name_en') || null,
+        birth_date, gender: val('gender'), citizenship: val('citizenship') || 'Україна',
+        phone: val('phone') || null, rnokpp: rnokpp_refusal ? null : (rnokpp || null),
+        rnokpp_refusal, unzr: val('unzr') || null,
+        rnokpp_status,
+        id_doc_type: val('id_doc_type'), id_doc_series: val('id_doc_series') || null, id_doc_number,
+        id_doc_issue_date: val('id_doc_issue_date') || null, id_doc_issued_by: val('id_doc_issued_by') || null,
+        edu_doc_type, edu_doc_number: val('edu_doc_number') || null,
+        is_blocked: row ? Boolean(row.is_blocked) : false
+      };
+
+      let savedPerson = null;
+      if (row) {
+        savedPerson = await updateRow('physical_persons', row.id, payload);
+        await logPersonAudit('UPDATE_PERSON', row.id, `Оновлено картку ФО: ${last_name} ${first_name}`);
+      } else {
+        savedPerson = await insertRow('physical_persons', payload);
+        const privCatCode = val('priv_category_code');
+        if (privCatCode) {
+          await insertRow('privileged_categories', {
+            person_id: savedPerson.id,
+            category_code: Number(privCatCode),
+            confirm_doc_name: val('priv_doc_name') || 'Підтвердний документ',
+            confirm_doc_number: val('priv_doc_number') || null,
+            is_confirmed: true
+          });
+        }
+        await logPersonAudit('CREATE_PERSON', savedPerson.id, `Створено картку ФО: ${last_name} ${first_name}`);
+      }
+
+      if (onSaved) {
+        await onSaved(savedPerson);
+      }
+    }
+  });
+
+  modal.querySelector('#btn-translit').addEventListener('click', () => {
+    modal.querySelector('[name="last_name_en"]').value = transliterateUa(modal.querySelector('[name="last_name"]').value);
+    modal.querySelector('[name="first_name_en"]').value = transliterateUa(modal.querySelector('[name="first_name"]').value);
+  });
+  modal.querySelector('#btn-check-rnokpp').addEventListener('click', () => {
+    const code = modal.querySelector('[name="rnokpp"]').value.trim();
+    const errEl = modal.querySelector('#person-form-error');
+    if (isValidRnokpp(code)) {
+      errEl.style.color = '#00796b';
+      errEl.textContent = `РНОКПП ${code} — [ВАЛІДНИЙ] (контрольна цифра вірна).`;
+    } else {
+      errEl.style.color = '#d32f2f';
+      errEl.textContent = `РНОКПП ${code || '(порожній)'} — [НЕ ВАЛІДНИЙ].`;
+    }
+  });
+
+  return modal;
+}
+
 export async function renderPersonsModule(workspace, route) {
   const onlyPrivileged = route === 'privileged';
   const pageTitle = onlyPrivileged
@@ -70,179 +256,13 @@ export async function renderPersonsModule(workspace, route) {
     }
   }
 
-  async function logAudit(actionType, recordId, newValue, kepUsed = false) {
-    try {
-      await insertRow('audit_logs', {
-        module_name: 'physical_persons',
-        record_id: String(recordId),
-        action_type: actionType,
-        new_value: newValue,
-        user_full_name: 'Ісіков Ярослав Андрійович',
-        kep_signature_used: kepUsed
-      });
-    } catch {
-      // Журнал аудиту не блокує основну операцію
-    }
-  }
-
   function openAddEditModal(row = null) {
-    const catOptions = categories.map(c =>
-      `<option value="${escapeHtml(c.code)}">${escapeHtml(c.code)} — ${escapeHtml(c.short_name)}</option>`).join('');
-    const eduTypeOptions = DEFAULT_EDU_DOC_TYPES.map(t =>
-      `<option value="${escapeHtml(t)}" ${(row?.edu_doc_type || DEFAULT_EDU_DOC_TYPES[0]) === t ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('');
-
-    const modal = openModal({
-      title: row ? `Редагувати картку ФО (ID: ${row.id})` : 'Додати особу (Розділ 6 ЄДЕБО)',
-      primaryBtnText: 'ЗБЕРЕГТИ',
-      wide: true,
-      bodyHtml: `
-        <div class="card-section">
-          <div class="card-section-title">1. ПІБ (українською та англійською)</div>
-          <div class="card-section-body">
-            <div class="form-grid-3">
-              <label class="field">Прізвище (укр) *<input name="last_name" value="${escapeHtml(row?.last_name)}"></label>
-              <label class="field">Ім'я (укр) *<input name="first_name" value="${escapeHtml(row?.first_name)}"></label>
-              <label class="field">По батькові<input name="middle_name" value="${escapeHtml(row?.middle_name)}"></label>
-            </div>
-            <div class="form-grid-3">
-              <label class="field">Прізвище (англ)<input name="last_name_en" value="${escapeHtml(row?.last_name_en)}"></label>
-              <label class="field">Ім'я (англ)<input name="first_name_en" value="${escapeHtml(row?.first_name_en)}"></label>
-              <div style="display:flex;align-items:flex-end;padding-bottom:12px;">
-                <button type="button" class="btn small secondary" id="btn-translit">ТРАНСЛІТЕРУВАТИ</button>
-              </div>
-            </div>
-          </div>
-        </div>
-        <div class="card-section">
-          <div class="card-section-title">2. Основні персональні дані</div>
-          <div class="card-section-body form-grid-3">
-            <label class="field">Дата народження *<input type="date" name="birth_date" value="${escapeHtml(row?.birth_date)}"></label>
-            <label class="field">Стать
-              <select name="gender">
-                <option value="Чоловіча" ${row?.gender === 'Чоловіча' ? 'selected' : ''}>Чоловіча</option>
-                <option value="Жіноча" ${row?.gender === 'Жіноча' ? 'selected' : ''}>Жіноча</option>
-              </select>
-            </label>
-            <label class="field">Громадянство<input name="citizenship" value="${escapeHtml(row?.citizenship || 'Україна')}"></label>
-            <label class="field">Телефон<input name="phone" value="${escapeHtml(row?.phone)}" placeholder="+380..."></label>
-          </div>
-        </div>
-        <div class="card-section">
-          <div class="card-section-title">3. Ідентифікатори</div>
-          <div class="card-section-body form-grid-3">
-            <label class="field">РНОКПП (10 цифр)<input name="rnokpp" maxlength="10" value="${escapeHtml(row?.rnokpp)}"></label>
-            <label class="field">УНЗР<input name="unzr" value="${escapeHtml(row?.unzr)}" placeholder="РРРРММДД-ХХХХХ"></label>
-            <div style="display:flex;flex-direction:column;justify-content:center;">
-              <label class="checkbox-inline"><input type="checkbox" name="rnokpp_refusal" ${row?.rnokpp_refusal ? 'checked' : ''}> Відмова від РНОКПП</label>
-              <button type="button" class="btn small secondary" id="btn-check-rnokpp">ПЕРЕВІРИТИ РНОКПП</button>
-            </div>
-          </div>
-        </div>
-        <div class="card-section">
-          <div class="card-section-title">4. Документи особи</div>
-          <div class="card-section-body form-grid-3">
-            <label class="field">Тип документа
-              <select name="id_doc_type">
-                <option value="ID-картка" ${row?.id_doc_type === 'ID-картка' ? 'selected' : ''}>ID-картка</option>
-                <option value="Паспорт-книжечка" ${row?.id_doc_type === 'Паспорт-книжечка' ? 'selected' : ''}>Паспорт-книжечка</option>
-                <option value="Свідоцтво про народження" ${row?.id_doc_type === 'Свідоцтво про народження' ? 'selected' : ''}>Свідоцтво про народження</option>
-              </select>
-            </label>
-            <label class="field">Серія<input name="id_doc_series" value="${escapeHtml(row?.id_doc_series)}"></label>
-            <label class="field">Номер документа *<input name="id_doc_number" value="${escapeHtml(row?.id_doc_number)}"></label>
-            <label class="field">Дата видачі<input type="date" name="id_doc_issue_date" value="${escapeHtml(row?.id_doc_issue_date)}"></label>
-            <label class="field">Орган видачі<input name="id_doc_issued_by" value="${escapeHtml(row?.id_doc_issued_by)}"></label>
-            <label class="field">Номер док. про освіту<input name="edu_doc_number" value="${escapeHtml(row?.edu_doc_number)}"></label>
-          </div>
-          <div class="card-section-body" style="padding-top:0;">
-            <label class="field">Тип документа про освіту *
-              <select name="edu_doc_type">${eduTypeOptions}</select>
-            </label>
-          </div>
-        </div>
-        ${!row ? `
-        <div class="card-section">
-          <div class="card-section-title">5. Прив'язка пільгової категорії (необов'язково)</div>
-          <div class="card-section-body form-grid-3">
-            <label class="field">Категорія (1–9 за п. 4 Постанови № 1628)
-              <select name="priv_category_code">
-                <option value="">— без пільги —</option>
-                ${catOptions}
-              </select>
-            </label>
-            <label class="field">Назва підтвердного документа<input name="priv_doc_name" placeholder="Довідка / Посвідчення"></label>
-            <label class="field">Номер підтвердного документа<input name="priv_doc_number"></label>
-          </div>
-        </div>` : ''}
-        <p class="error" id="person-form-error"></p>
-      `,
-      async onPrimaryClick(m) {
-        const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
-        const errEl = m.querySelector('#person-form-error');
-        const last_name = val('last_name');
-        const first_name = val('first_name');
-        const birth_date = val('birth_date');
-        const id_doc_number = val('id_doc_number');
-        const edu_doc_type = val('edu_doc_type');
-        const rnokpp = val('rnokpp');
-        const rnokpp_refusal = m.querySelector('[name="rnokpp_refusal"]').checked;
-
-        if (!last_name || !first_name || !birth_date || !id_doc_number || !edu_doc_type) {
-          errEl.textContent = 'Заповніть обов’язкові поля: Прізвище, Ім’я, Дата народження, Номер документа, Тип документа про освіту.';
-          return false;
-        }
-        const rnokpp_status = (!rnokpp_refusal && rnokpp)
-          ? (isValidRnokpp(rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ')
-          : 'НЕ ПЕРЕВІРЯВСЯ';
-
-        const payload = {
-          last_name, first_name, middle_name: val('middle_name') || null,
-          last_name_en: val('last_name_en') || null, first_name_en: val('first_name_en') || null,
-          birth_date, gender: val('gender'), citizenship: val('citizenship') || 'Україна',
-          phone: val('phone') || null, rnokpp: rnokpp_refusal ? null : (rnokpp || null),
-          rnokpp_refusal, unzr: val('unzr') || null,
-          rnokpp_status,
-          id_doc_type: val('id_doc_type'), id_doc_series: val('id_doc_series') || null, id_doc_number,
-          id_doc_issue_date: val('id_doc_issue_date') || null, id_doc_issued_by: val('id_doc_issued_by') || null,
-          edu_doc_type, edu_doc_number: val('edu_doc_number') || null,
-          is_blocked: row ? Boolean(row.is_blocked) : false
-        };
-
-        if (row) {
-          await updateRow('physical_persons', row.id, payload);
-          await logAudit('UPDATE_PERSON', row.id, `Оновлено картку ФО: ${last_name} ${first_name}`);
-        } else {
-          const created = await insertRow('physical_persons', payload);
-          const privCatCode = val('priv_category_code');
-          if (privCatCode) {
-            await insertRow('privileged_categories', {
-              person_id: created.id,
-              category_code: Number(privCatCode),
-              confirm_doc_name: val('priv_doc_name') || 'Підтвердний документ',
-              confirm_doc_number: val('priv_doc_number') || null,
-              is_confirmed: true
-            });
-          }
-          await logAudit('CREATE_PERSON', created.id, `Створено картку ФО: ${last_name} ${first_name}`);
-        }
+    openPersonFormModal({
+      row,
+      categories,
+      onSaved: async () => {
         await loadData();
         draw();
-      }
-    });
-
-    modal.querySelector('#btn-translit').addEventListener('click', () => {
-      modal.querySelector('[name="last_name_en"]').value = transliterateUa(modal.querySelector('[name="last_name"]').value);
-      modal.querySelector('[name="first_name_en"]').value = transliterateUa(modal.querySelector('[name="first_name"]').value);
-    });
-    modal.querySelector('#btn-check-rnokpp').addEventListener('click', () => {
-      const code = modal.querySelector('[name="rnokpp"]').value.trim();
-      const errEl = modal.querySelector('#person-form-error');
-      if (isValidRnokpp(code)) {
-        errEl.style.color = '#00796b';
-        errEl.textContent = `РНОКПП ${code} — [ВАЛІДНИЙ] (контрольна цифра вірна).`;
-      } else {
-        errEl.style.color = '#d32f2f';
-        errEl.textContent = `РНОКПП ${code || '(порожній)'} — [НЕ ВАЛІДНИЙ].`;
       }
     });
   }
@@ -254,7 +274,7 @@ export async function renderPersonsModule(workspace, route) {
     }
     const status = isValidRnokpp(person.rnokpp) ? 'ВАЛІДНИЙ' : 'НЕ ВАЛІДНИЙ';
     await updateRow('physical_persons', person.id, { rnokpp_status: status });
-    await logAudit('CHECK_RNOKPP', person.id, `ДРФО перевірка РНОКПП ${person.rnokpp}: ${status}`);
+    await logPersonAudit('CHECK_RNOKPP', person.id, `ДРФО перевірка РНОКПП ${person.rnokpp}: ${status}`);
     await loadData();
     draw();
   }
@@ -290,7 +310,7 @@ export async function renderPersonsModule(workspace, route) {
           confirm_doc_number,
           is_confirmed
         });
-        await logAudit('ADD_PRIVILEGE', person.id, `Додано пільгову категорію код ${category_code}`);
+        await logPersonAudit('ADD_PRIVILEGE', person.id, `Додано пільгову категорію код ${category_code}`);
         await loadData();
         draw();
       }
@@ -320,7 +340,7 @@ export async function renderPersonsModule(workspace, route) {
         }
         openKepModal(async signature => {
           await updateRow('physical_persons', person.id, { last_name, first_name, middle_name });
-          await logAudit('CHANGE_NAME_KEP', person.id, `Зміна ПІБ на ${last_name} ${first_name}. Підстава: ${reason}. КЕП: ${signature.provider}`, true);
+          await logPersonAudit('CHANGE_NAME_KEP', person.id, `Зміна ПІБ на ${last_name} ${first_name}. Підстава: ${reason}. КЕП: ${signature.provider}`, true);
           await loadData();
           draw();
         });
