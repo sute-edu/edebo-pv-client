@@ -17,7 +17,8 @@ const STATUSES = ['Усі', 'Чернетка', 'Потребує розгляд
 
 const sidebar = document.getElementById('sidebar');
 const workspace = document.getElementById('workspace');
-const store = new Map(); // демонстраційні записи в пам'яті, окремо для кожного маршруту
+const appTitle = document.getElementById('app-title');
+const store = new Map();
 
 sidebar.innerHTML = MENU.map(([section, items]) => `
   <div class="section">
@@ -26,6 +27,7 @@ sidebar.innerHTML = MENU.map(([section, items]) => `
   </div>`).join('');
 
 function setOpen(section, open) {
+  if (!section) return;
   section.classList.toggle('open', open);
   section.querySelector('.arrow').textContent = open ? '^' : 'v';
   section.querySelector('.section-head').setAttribute('aria-expanded', open);
@@ -49,6 +51,13 @@ sidebar.addEventListener('click', e => {
   }
 });
 document.getElementById('toggle-menu').addEventListener('click', () => sidebar.classList.toggle('collapsed'));
+
+function createTestBanner() {
+  const banner = document.createElement('div');
+  banner.className = 'test-banner';
+  banner.textContent = 'Увага! Ви працюєте з тестовою базою';
+  return banner;
+}
 
 function demoRows() {
   return [1, 2, 3, 4, 2, 3].map((status, i) => ({
@@ -114,7 +123,7 @@ function renderPage(route, label) {
     const title = document.createElement('h2');
     title.className = 'page-title';
     title.textContent = label;
-    workspace.replaceChildren(title, renderStepper(steps, step, i => { step = i; draw(); }), table);
+    workspace.replaceChildren(createTestBanner(), title, renderStepper(steps, step, i => { step = i; draw(); }), table);
   }
   draw();
 }
@@ -122,14 +131,17 @@ function renderPage(route, label) {
 async function router() {
   closeModals();
   const route = window.location.hash.slice(1);
-  workspace.replaceChildren();
+  workspace.replaceChildren(createTestBanner());
   sidebar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.hash === `#${route}`));
   const item = MENU.flatMap(([, items]) => items).find(([hash]) => hash === route);
   if (!item) {
+    if (appTitle) appTitle.textContent = 'ЄДЕБО Клієнт';
     openOnlySection(null);
     return;
   }
-  openOnlySection(sidebar.querySelector('a.active').closest('.section'));
+  const activeLink = sidebar.querySelector('a.active');
+  if (appTitle) appTitle.textContent = item[1];
+  openOnlySection(activeLink?.closest('.section'));
 
   try {
     if (route === 'persons' || route === 'privileged') {
@@ -143,8 +155,12 @@ async function router() {
     } else {
       renderPage(...item);
     }
+    if (!workspace.querySelector('.test-banner')) {
+      workspace.prepend(createTestBanner());
+    }
   } catch (err) {
     workspace.innerHTML = `<div class="page-title" style="color:#d32f2f;">Помилка завантаження модуля: ${escapeHtml(err.message)}</div>`;
+    workspace.prepend(createTestBanner());
   }
 }
 
@@ -152,8 +168,8 @@ async function updateDbStatus() {
   const { online, message } = await checkConnection();
   const badge = document.getElementById('db-status');
   badge.className = `db-status ${online ? 'online' : 'offline'}`;
-  badge.textContent = `● Supabase: ${online ? 'Підключено' : 'Офлайн'}`;
-  badge.title = message;
+  badge.textContent = online ? '● БД' : '● Офлайн';
+  badge.title = `Supabase: ${online ? 'Підключено' : 'Офлайн'} (${message})`;
 }
 
 window.addEventListener('hashchange', router);
