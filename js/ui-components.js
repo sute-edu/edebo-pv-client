@@ -144,7 +144,7 @@ export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ'
       <div class="modal-body">${bodyHtml}</div>
       <div class="modal-foot">
         <button type="button" class="btn primary">${escapeHtml(primaryBtnText)}</button>
-        <button type="button" class="btn secondary">ВІДМІНИТИ</button>
+        <button type="button" class="btn secondary" data-close-modal>ВІДМІНИТИ</button>
       </div>
     </div>`);
   const primary = overlay.querySelector('.primary');
@@ -159,7 +159,17 @@ export function openModal({ title, bodyHtml, primaryBtnText = 'ЗБЕРЕГТИ'
       primary.disabled = false;
     }
   });
-  overlay.querySelector('.secondary').addEventListener('click', () => overlay.remove());
+
+  // Надійне делегування закриття по всьому overlay
+  overlay.addEventListener('click', e => {
+    const closeBtn = e.target.closest('[data-close-modal], .modal-foot .secondary');
+    if (closeBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      overlay.remove();
+    }
+  });
+
   document.body.append(overlay);
   overlay.querySelector('input, select, button')?.focus();
   return overlay;
@@ -250,7 +260,6 @@ async function openCardPrivilegeModal({ person, priv = null, categories = [], on
         return false;
       }
 
-      // Перевірка дублювання однакової категорії у цієї особи
       const { data: existing } = await supabase
         .from('privileged_categories')
         .select('id')
@@ -450,7 +459,6 @@ export async function openPersonCardModal(personId, callbacks = {}) {
     });
   });
 
-  // Дії прямо в таблиці пільг усередині Картки ФО
   modal.querySelectorAll('.btn-priv-edit').forEach(btn => {
     btn.addEventListener('click', () => {
       const priv = (privs || []).find(x => String(x.id) === btn.dataset.privId);
