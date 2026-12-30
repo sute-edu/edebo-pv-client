@@ -52,13 +52,6 @@ sidebar.addEventListener('click', e => {
 });
 document.getElementById('toggle-menu').addEventListener('click', () => sidebar.classList.toggle('collapsed'));
 
-function createTestBanner() {
-  const banner = document.createElement('div');
-  banner.className = 'test-banner';
-  banner.textContent = 'Увага! Ви працюєте з тестовою базою';
-  return banner;
-}
-
 function demoRows() {
   return [1, 2, 3, 4, 2, 3].map((status, i) => ({
     id: i + 1, name: `Тестовий запис № ${i + 1}`, date: `0${i + 1}.12.2026`, status, active: i !== 5
@@ -123,7 +116,7 @@ function renderPage(route, label) {
     const title = document.createElement('h2');
     title.className = 'page-title';
     title.textContent = label;
-    workspace.replaceChildren(createTestBanner(), title, renderStepper(steps, step, i => { step = i; draw(); }), table);
+    workspace.replaceChildren(title, renderStepper(steps, step, i => { step = i; draw(); }), table);
   }
   draw();
 }
@@ -131,7 +124,7 @@ function renderPage(route, label) {
 async function router() {
   closeModals();
   const route = window.location.hash.slice(1);
-  workspace.replaceChildren(createTestBanner());
+  workspace.replaceChildren();
   sidebar.querySelectorAll('a').forEach(a => a.classList.toggle('active', a.hash === `#${route}`));
   const item = MENU.flatMap(([, items]) => items).find(([hash]) => hash === route);
   if (!item) {
@@ -155,12 +148,8 @@ async function router() {
     } else {
       renderPage(...item);
     }
-    if (!workspace.querySelector('.test-banner')) {
-      workspace.prepend(createTestBanner());
-    }
   } catch (err) {
     workspace.innerHTML = `<div class="page-title" style="color:#d32f2f;">Помилка завантаження модуля: ${escapeHtml(err.message)}</div>`;
-    workspace.prepend(createTestBanner());
   }
 }
 
