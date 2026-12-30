@@ -35,7 +35,6 @@ button, input, select { font: inherit; color: inherit; }
 
 /* Робоча область */
 .workspace { flex: 1; min-width: 0; overflow: auto; }
-.test-banner { text-align: center; color: #d32f2f; font-size: 13px; font-weight: 500; padding: 6px 10px 2px; background: transparent; }
 .page-title { padding: 6px 10px; font-size: 14px; font-weight: 500; color: #212121; }
 
 /* Степпер */
@@ -136,4 +135,7 @@ input[type="checkbox"]:checked::after { content: "✓"; display: block; color: #
   font-size: 12px;
   line-height: 1.45;
   margin-bottom: 10px;
+  /* Таблиці всередині Картки ФО не мають обрізати кнопки дій */
+.card-section-body table { table-layout: auto; }
+.card-section-body td { overflow: visible; text-overflow: clip; }
 }
