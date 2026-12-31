@@ -8,6 +8,13 @@ const STUDENT_STEPS = [
   'Усі картки'
 ];
 
+const ATTENDANCE_STEPS = [
+  'Усі на контролі',
+  'Штатний режим (1–7 дн.)',
+  'Попередження (8–10 дн.)',
+  'Порушено строк (> 10 дн.)'
+];
+
 const FOURTH_SUBJECTS = [
   'Історія України',
   'Українська література',
@@ -50,6 +57,14 @@ function formatDateUA(dateStr) {
   const mm = String(d.getMonth() + 1).padStart(2, '0');
   const yyyy = d.getFullYear();
   return `${dd}.${mm}.${yyyy}`;
+}
+
+function addDaysToDateUA(dateStr, daysToAdd) {
+  if (!dateStr) return '—';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return '—';
+  d.setDate(d.getDate() + Number(daysToAdd || 0));
+  return formatDateUA(d.toISOString());
 }
 
 function calcDaysSince(dateStr) {
@@ -117,16 +132,21 @@ async function safeFetchTable(table, orderBy = 'id', ascending = false) {
   }
 }
 
+/**
+ * Трирівнева кольорова індикація строків від study_start_date (п. 19 Постанови КМУ № 1628).
+ */
 function renderAttendanceBadge(student) {
   if (student.actual_attendance_started === true) {
     return '<span class="badge-valid">✓ Приступив</span>';
   }
   const days = calcDaysSince(student.study_start_date);
-  if (days <= 10) {
-    const left = Math.max(0, 10 - days);
-    return `<span class="badge-pending">⏳ Залишилось ${left} дн.</span>`;
+  if (days <= 7) {
+    return `<span class="badge-valid">● Штатний контроль (${days}-й день, залиш. ${10 - days} дн.)</span>`;
   }
-  return `<span class="badge-invalid">⚠ Прострочено</span>`;
+  if (days >= 8 && days <= 10) {
+    return `<span class="badge-pending">⏳ Увага: граничний строк (${days}-й день, залиш. ${10 - days} дн.)</span>`;
+  }
+  return `<span class="badge-invalid">⚠ Порушено 10-денний строк (+${days - 10} дн., підлягає скасуванню)</span>`;
 }
 
 function openDocExportWindow(title, htmlContent, docFileName) {
@@ -736,7 +756,6 @@ export async function renderStudyGroupsModule(workspace) {
   let studyPlans = [];
   let curators = [];
 
-  // Стан фільтрів та інтерфейсу
   let formFilter = 'ALL';
   let durationFilter = 'ALL';
   let waveFilter = 'ALL';
@@ -867,15 +886,11 @@ export async function renderStudyGroupsModule(workspace) {
     });
   }
 
-  /**
-   * Переміщення обраних слухачів у групу з форматно-логічними перевірками.
-   */
   async function assignSelectedToGroup(group) {
     const appMap = new Map(apps.map(a => [Number(a.id), a]));
     const selectedList = students.filter(s => selectedStudentIds.has(Number(s.id)));
     if (selectedList.length === 0) return;
 
-    // 1. ЖОРСТКИЙ КОНТРОЛЬ ФОРМИ ПІДГОТОВКИ (БЛОКУЮЧИЙ)
     const wrongForm = selectedList.filter(s => s.study_form !== group.study_form);
     if (wrongForm.length > 0) {
       alert(
@@ -905,7 +920,6 @@ export async function renderStudyGroupsModule(workspace) {
       draw();
     };
 
-    // 2. КОНТРОЛЬ ВИБІРКОВОГО 4-ГО ПРЕДМЕТА ТА 3. ГРАНИЧНОЇ ЧИСЕЛЬНОСТІ (ПОПЕРЕДЖУВАЛЬНИЙ)
     const groupSubjLabel = getGroupSubjectLabel(group);
     const wrongSubj = group.is_interdisciplinary_stream
       ? []
@@ -952,9 +966,6 @@ export async function renderStudyGroupsModule(workspace) {
     await doCommit(false);
   }
 
-  /**
-   * 4. Модальне вікно «Автоматичне комплектування навчальних груп»
-   */
   function openAutoGroupModal() {
     const appMap = new Map(apps.map(a => [Number(a.id), a]));
 
@@ -1070,7 +1081,6 @@ export async function renderStudyGroupsModule(workspace) {
         return;
       }
 
-      // Кластеризація за 4-м предметом (з мовою)
       const clusters = new Map();
       for (const s of pool) {
         const app = appMap.get(Number(s.application_id));
@@ -1188,9 +1198,6 @@ export async function renderStudyGroupsModule(workspace) {
     });
   }
 
-  /**
-   * 5. Реорганізація малокомплектних груп («Об'єднати дві групи в одну»)
-   */
   function openMergeGroupsModal() {
     if (groups.length < 2) {
       alert('Для об’єднання необхідно мати щонайменше 2 сформовані навчальні групи.');
@@ -1246,9 +1253,6 @@ export async function renderStudyGroupsModule(workspace) {
     });
   }
 
-  /**
-   * 6.1. Друкована форма «Поіменний список навчальної групи» (A4)
-   */
   function printGroupRoster(group) {
     const pMap = new Map(persons.map(p => [Number(p.id), p]));
     const appMap = new Map(apps.map(a => [Number(a.id), a]));
@@ -1327,9 +1331,6 @@ export async function renderStudyGroupsModule(workspace) {
     openDocExportWindow(`Список групи ${group.group_code}`, html, `Список_групи_${group.group_code}`);
   }
 
-  /**
-   * 6.2. Друкована форма «Зведена відомість розподілу слухачів по навчальних групах» (A4)
-   */
   function printSummaryDistribution() {
     let totalAll = 0;
     let totalDay = 0;
@@ -1448,7 +1449,6 @@ export async function renderStudyGroupsModule(workspace) {
 
     const q = searchQuery.trim().toLowerCase();
 
-    // Відфільтрований нерозподілений контингент
     const filteredUnassigned = allUnassigned.filter(s => {
       const app = appMap.get(Number(s.application_id)) || {};
       const dur = getStudentDuration(s, spMap);
@@ -1463,7 +1463,6 @@ export async function renderStudyGroupsModule(workspace) {
       return true;
     });
 
-    // Кластеризація за 4-м предметом
     const clusters = new Map();
     for (const s of filteredUnassigned) {
       const app = appMap.get(Number(s.application_id)) || {};
@@ -1473,7 +1472,6 @@ export async function renderStudyGroupsModule(workspace) {
     }
     const sortedClusterEntries = [...clusters.entries()].sort((a, b) => b[1].length - a[1].length);
 
-    // Відфільтровані групи
     const filteredGroups = groups.filter(g => {
       if (formFilter !== 'ALL' && g.study_form !== formFilter) return false;
       if (q) {
@@ -1489,7 +1487,6 @@ export async function renderStudyGroupsModule(workspace) {
     titleEl.className = 'page-title';
     titleEl.textContent = pageTitle;
 
-    // 1. Верхня панель фільтрації та головних кнопок
     const toolbar = document.createElement('div');
     toolbar.className = 'sg-toolbar';
     toolbar.innerHTML = `
@@ -1528,11 +1525,9 @@ export async function renderStudyGroupsModule(workspace) {
       </div>
     `;
 
-    // 2. Двопанельний робочий стіл
     const split = document.createElement('div');
     split.className = 'sg-split';
 
-    // Ліва панель: Нерозподілений контингент
     const leftHtml = sortedClusterEntries.map(([subj, items]) => {
       const isCollapsed = collapsedClusters.has(subj);
       const allInClusterSelected = items.length > 0 && items.every(x => selectedStudentIds.has(Number(x.stu.id)));
@@ -1569,7 +1564,6 @@ export async function renderStudyGroupsModule(workspace) {
         </div>`;
     }).join('') || '<div class="info-note" style="margin:8px;">За обраними фільтрами нерозподілених слухачів немає.</div>';
 
-    // Права панель: Реєстр сформованих навчальних груп
     const rightHtml = filteredGroups.map(g => {
       const gStudents = getGroupStudents(g.group_code);
       const cnt = gStudents.length;
@@ -1651,7 +1645,6 @@ export async function renderStudyGroupsModule(workspace) {
     workspace.replaceChildren(titleEl, toolbar, split);
     bindPersonLinks(workspace, { onRefresh: async () => { await loadData(); draw(); } });
 
-    // Події верхньої панелі
     toolbar.querySelector('#sg-form-filter').addEventListener('change', e => { formFilter = e.target.value; draw(); });
     toolbar.querySelector('#sg-dur-filter').addEventListener('change', e => { durationFilter = e.target.value; draw(); });
     toolbar.querySelector('#sg-wave-filter').addEventListener('change', e => { waveFilter = e.target.value; draw(); });
@@ -1669,7 +1662,6 @@ export async function renderStudyGroupsModule(workspace) {
     toolbar.querySelector('#btn-sg-merge').addEventListener('click', () => openMergeGroupsModal());
     toolbar.querySelector('#btn-sg-summary').addEventListener('click', () => printSummaryDistribution());
 
-    // Події лівої панелі
     split.querySelector('#btn-sg-clear-sel')?.addEventListener('click', () => {
       selectedStudentIds.clear();
       draw();
@@ -1705,7 +1697,6 @@ export async function renderStudyGroupsModule(workspace) {
       });
     });
 
-    // Події правої панелі (групи)
     split.querySelectorAll('.btn-sg-enroll').forEach(btn => {
       btn.addEventListener('click', () => {
         const g = groups.find(x => String(x.id) === btn.dataset.groupId);
@@ -1775,66 +1766,264 @@ export async function renderStudyGroupsModule(workspace) {
 
 /**
  * Підмодуль 3. «Контроль 10-денного строку початку навчання» (#attendance-control)
+ * відповідно до пункту 19 Порядку реалізації експериментального проєкту (Постанова КМУ № 1628).
  */
 export async function renderAttendanceControlModule(workspace) {
   const pageTitle = 'Контроль 10-денного строку початку навчання';
   let students = [];
   let persons = [];
+  let grants = [];
+  let apps = [];
+  let activeStep = 0;
 
   async function loadData() {
-    const [sRes, pRes] = await Promise.all([
+    const [sRes, pRes, gData, aRes] = await Promise.all([
       supabase.from('students_pv').select('*').order('study_start_date', { ascending: true }),
-      supabase.from('physical_persons').select('*')
+      supabase.from('physical_persons').select('*'),
+      safeFetchTable('grants_finances', 'id', false),
+      supabase.from('applications').select('id, order_number, order_date')
     ]);
     if (sRes.error) throw sRes.error;
     students = sRes.data || [];
     persons = pRes.data || [];
+    grants = gData;
+    apps = aRes.data || [];
+  }
+
+  function printCancelOrderDraft({ orderNumber, orderDate, reason, targetStudents, pMap, appMap }) {
+    const rowsHtml = targetStudents.map((s, idx) => {
+      const p = pMap.get(Number(s.person_id)) || {};
+      const app = appMap.get(Number(s.application_id)) || {};
+      return `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td>${escapeHtml(personName(p))}</td>
+          <td style="text-align:center;">${escapeHtml(s.id)}</td>
+          <td style="text-align:center;">${escapeHtml(s.group_code || '— не призначено')}</td>
+          <td style="text-align:center;">${escapeHtml(s.study_form || '—')}</td>
+          <td style="text-align:center;">${escapeHtml(app.order_number ? `№ ${app.order_number} від ${formatDateUA(app.order_date)}` : '—')}</td>
+          <td style="text-align:center;">${escapeHtml(formatDateUA(s.study_start_date))}</td>
+        </tr>`;
+    }).join('');
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Проєкт наказу № ${escapeHtml(orderNumber)} про скасування зарахування</title>
+  <style>
+    @page { size: A4; margin: 18mm 15mm 18mm 22mm; }
+    body { font-family: "Times New Roman", serif; font-size: 12pt; color: #000; margin: 0; padding: 0; background: #fff; line-height: 1.4; }
+    .page { width: 210mm; margin: 0 auto; padding: 18mm 15mm 18mm 22mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .header { text-align: center; font-weight: bold; margin-bottom: 18px; line-height: 1.3; }
+    .doc-type { text-align: center; font-size: 14pt; font-weight: bold; letter-spacing: 1px; margin: 14px 0 6px; }
+    .meta { display: flex; justify-content: space-between; margin: 12px 0 18px; font-weight: bold; }
+    .subj { font-weight: bold; margin-bottom: 10px; }
+    p { text-align: justify; text-indent: 12mm; margin: 6px 0; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0 18px; font-size: 10pt; }
+    th, td { border: 1px solid #000; padding: 4px 5px; }
+    th { background: #f2f2f2; text-align: center; }
+    .signs { margin-top: 32px; display: flex; justify-content: space-between; align-items: flex-end; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ<br>
+      ДЕРЖАВНИЙ ТОРГОВЕЛЬНО-ЕКОНОМІЧНИЙ УНІВЕРСИТЕТ<br>
+      (Підготовче відділення «Відкритий шлях до вищої освіти»)
+    </div>
+    <div class="doc-type">ПРОЄКТ НАКАЗУ</div>
+    <div class="meta">
+      <span>м. Київ</span>
+      <span>від ${escapeHtml(formatDateUA(orderDate))}</span>
+      <span>№ ${escapeHtml(orderNumber)}</span>
+    </div>
+    <div class="subj">Про скасування наказу в частині зарахування слухачів підготовчого відділення</div>
+    <p>Відповідно до <b>п. 19 Порядку</b> реалізації експериментального проєкту підготовки слухачів підготовчого відділення «Відкритий шлях до вищої освіти» у закладах вищої освіти, затвердженого Постановою Кабінету Міністрів України від 10 грудня 2025 р. № 1628, у зв’язку із виникненням підстави: <b>${escapeHtml(reason)}</b>,</p>
+    <p style="font-weight:bold;">НАКАЗУЮ:</p>
+    <p>1. Скасувати накази про зарахування в частині, що стосується зазначених нижче слухачів підготовчого відділення (усього: <b>${targetStudents.length}</b> осіб):</p>
+    <table>
+      <thead>
+        <tr>
+          <th>№</th>
+          <th>ПІБ слухача</th>
+          <th>ID картки</th>
+          <th>Група</th>
+          <th>Форма</th>
+          <th>Первинний наказ про зарахування</th>
+          <th>Дата початку занять</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <p>2. Відповідальній особі з питань ЄДЕБО внести відповідні зміни до ІАС «Підготовче відділення» та припинити дію сертифікатів на державний грант (за наявності).</p>
+    <p>3. Контроль за виконанням цього наказу покласти на старшого куратора підготовчого відділення Ісікова Я. А.</p>
+    <div class="signs">
+      <div><b>Ректор</b></div>
+      <div>_______________________ / Анатолій МАЗАРАКІ /</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow(
+      `Проєкт наказу № ${orderNumber} про скасування зарахування`,
+      html,
+      `Проєкт_наказу_скасування_${orderNumber}`
+    );
+  }
+
+  function openBatchCancelOrderModal(selected, pMap, appMap) {
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultReason = 'Непочаток навчання без поважних причин протягом 10 календарних днів від дати їх початку (п. 19 Порядку, затвердженого Постановою КМУ № 1628)';
+
+    openModal({
+      title: `Сформувати проєкт наказу про скасування зарахування (${selected.length} осіб)`,
+      primaryBtnText: 'ПІДПИСАТИ КЕП ТА СФОРМУВАТИ',
+      wide: true,
+      bodyHtml: `
+        <div class="warn-note">
+          Для обраних слухачів (<b>${selected.length} осіб</b>) картки буде переведено у статус <b>«Скасовано»</b>, дію державного гранту в <code>grants_finances</code> (за наявності) — <b>автоматично припинено</b>, та відкриється офіційний проєкт наказу ректора ДТЕУ для друку/збереження.
+        </div>
+        <div class="form-grid">
+          <label class="field">Номер проєкту наказу про скасування *
+            <input name="cancel_order_number" placeholder="Наприклад: 15-С/ПВ">
+          </label>
+          <label class="field">Дата наказу *
+            <input type="date" name="cancel_order_date" value="${today}">
+          </label>
+        </div>
+        <label class="field">Підстава *
+          <input name="cancel_reason" value="${escapeHtml(defaultReason)}">
+        </label>
+        <p class="error"></p>
+      `,
+      onPrimaryClick(m) {
+        const orderNumber = m.querySelector('[name="cancel_order_number"]').value.trim();
+        const orderDate = m.querySelector('[name="cancel_order_date"]').value;
+        const reason = m.querySelector('[name="cancel_reason"]').value.trim();
+        if (!orderNumber || !orderDate || !reason) {
+          m.querySelector('.error').textContent = 'Вкажіть номер, дату та підставу проєкту наказу.';
+          return false;
+        }
+
+        openKepModal(async signature => {
+          for (const s of selected) {
+            await updateRow('students_pv', s.id, {
+              status: 'Скасовано',
+              status_date: orderDate,
+              cancel_reason: reason
+            });
+            await addStatusHistory({
+              student_id: s.id,
+              status: 'Скасовано',
+              event_date: orderDate,
+              order_number: orderNumber,
+              order_date: orderDate,
+              reason,
+              notes: `КЕП: ${signature.provider}`
+            });
+            const grant = grants.find(g => Number(g.student_id) === Number(s.id));
+            if (grant) {
+              await updateRow('grants_finances', grant.id, {
+                diia_status: 'Припинено',
+                pfv_notes: `Припинено (скасування зарахування, наказ № ${orderNumber} від ${formatDateUA(orderDate)})`
+              });
+            }
+            await logAudit(
+              'attendance_control',
+              'BATCH_CANCEL_ORDER_KEP',
+              s.id,
+              `Скасовано зарахування (проєкт наказу № ${orderNumber} від ${orderDate}). Причина: ${reason}. КЕП: ${signature.provider}`,
+              true
+            );
+          }
+
+          printCancelOrderDraft({
+            orderNumber,
+            orderDate,
+            reason,
+            targetStudents: selected,
+            pMap,
+            appMap
+          });
+
+          await loadData();
+          draw();
+        });
+        return true;
+      }
+    });
   }
 
   function draw() {
-    const pMap = new Map(persons.map(p => [p.id, p]));
-    const pending = students.filter(s => s.status === 'Навчається' && s.actual_attendance_started !== true);
+    const pMap = new Map(persons.map(p => [Number(p.id), p]));
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+
+    const pendingAll = students.filter(s => s.status === 'Навчається' && s.actual_attendance_started !== true);
+    const pendingNormal = pendingAll.filter(s => calcDaysSince(s.study_start_date) <= 7);
+    const pendingWarn = pendingAll.filter(s => {
+      const d = calcDaysSince(s.study_start_date);
+      return d >= 8 && d <= 10;
+    });
+    const pendingOverdue = pendingAll.filter(s => calcDaysSince(s.study_start_date) > 10);
+
+    const steps = ATTENDANCE_STEPS.map((label, i) => ({
+      label,
+      count: i === 0 ? pendingAll.length
+        : i === 1 ? pendingNormal.length
+        : i === 2 ? pendingWarn.length
+        : pendingOverdue.length
+    }));
+
+    const rows = activeStep === 0 ? pendingAll
+      : activeStep === 1 ? pendingNormal
+      : activeStep === 2 ? pendingWarn
+      : pendingOverdue;
 
     const titleEl = document.createElement('h2');
     titleEl.className = 'page-title';
     titleEl.textContent = pageTitle;
 
+    const stepper = renderStepper(steps, activeStep, i => {
+      activeStep = i;
+      draw();
+    });
+
     const note = document.createElement('div');
     note.className = 'info-note';
     note.style.margin = '4px 0';
-    note.innerHTML = 'Моніторинг виконання <b>Постанови КМУ № 1628</b>: слухачі у статусі «Навчається», для яких ще не підтверджено фактичний початок занять.';
+    note.innerHTML = 'Моніторинг виконання <b>п. 19 Порядку (Постанова КМУ № 1628)</b>: слухачі у статусі «Навчається», для яких ще не підтверджено фактичний початок занять.';
 
     const table = renderEdeboTable({
       title: pageTitle,
       columns: [
         { key: 'id', label: 'ID картки' },
         { key: 'full_name', label: 'ПІБ слухача', render: r =>
-          `<button type="button" class="person-link" data-person-id="${escapeHtml(r.person_id)}">${escapeHtml(personName(pMap.get(r.person_id)))}</button>` },
+          `<button type="button" class="person-link" data-person-id="${escapeHtml(r.person_id)}">${escapeHtml(personName(pMap.get(Number(r.person_id))))}</button>` },
         { key: 'group_code', label: 'Навчальна група', render: r =>
           r.group_code ? escapeHtml(r.group_code) : '<span style="color:#d32f2f;">— не призначено</span>' },
         { key: 'study_form', label: 'Форма навчання' },
-        { key: 'study_start_date', label: 'Дата старту навчання', render: r => escapeHtml(formatDateUA(r.study_start_date)) },
+        { key: 'study_start_date', label: 'Дата початку навчання', render: r => escapeHtml(formatDateUA(r.study_start_date)) },
+        { key: 'deadline_date', label: 'Граничний 10-й день', render: r => escapeHtml(addDaysToDateUA(r.study_start_date, 10)) },
         { key: 'days_passed', label: 'Минуло днів', render: r => escapeHtml(calcDaysSince(r.study_start_date)) },
-        { key: 'days_left', label: 'Залишок строку', render: r => {
-          const days = calcDaysSince(r.study_start_date);
-          if (days <= 10) {
-            return `<span class="badge-pending">⏳ Залишилось ${10 - days} дн.</span>`;
-          }
-          return `<span class="badge-invalid">⚠ ПРОСТРОЧЕНО (+${days - 10} дн.)</span>`;
-        }},
-        { key: 'phone', label: 'Телефон', render: r => escapeHtml(pMap.get(r.person_id)?.phone || '—') }
+        { key: 'control_status', label: 'Статус контролю строку', render: r => renderAttendanceBadge(r) },
+        { key: 'phone', label: 'Контактний телефон', render: r => escapeHtml(pMap.get(Number(r.person_id))?.phone || '—') }
       ],
-      rows: pending,
+      rows,
       hideInactive: false,
       actions: [
-        { label: 'Підтвердити початок занять (зняти з контролю)', min: 1, onClick: sel => {
+        { label: 'Масове підтвердження явки на заняття (зняти з контролю)', min: 1, onClick: sel => {
           const today = new Date().toISOString().slice(0, 10);
           openModal({
-            title: `Підтвердити початок занять (${sel.length} слухачів)`,
+            title: `Масове підтвердження явки на заняття (${sel.length} слухачів)`,
             primaryBtnText: 'ПІДТВЕРДИТИ',
-            bodyHtml: `<label class="field">Дата фактичного початку занять *<input type="date" name="dt" value="${today}"></label>`,
+            bodyHtml: `<label class="field">Дата фактичного приступлення до занять *<input type="date" name="dt" value="${today}"></label>`,
             async onPrimaryClick(m) {
               const dt = m.querySelector('[name="dt"]').value;
+              if (!dt) return false;
               for (const s of sel) {
                 await updateRow('students_pv', s.id, {
                   actual_attendance_started: true,
@@ -1846,25 +2035,20 @@ export async function renderAttendanceControlModule(workspace) {
                   event_date: dt,
                   notes: 'Знято з контролю 10-денного строку'
                 });
-                await logAudit('attendance_control', 'CONFIRM_ATTENDANCE', s.id, `Підтверджено початок занять з ${dt}`);
+                await logAudit('attendance_control', 'CONFIRM_ATTENDANCE', s.id, `Підтверджено явку на заняття з ${dt}`);
               }
               await loadData();
               draw();
             }
           });
         }},
-        { label: 'Скасувати наказ про зарахування через непочаток занять (КЕП)', min: 1, max: 1, onClick: ([r]) => {
-          openCancelEnrollmentModal(
-            r,
-            pMap.get(r.person_id),
-            CANCEL_REASONS[0],
-            async () => { await loadData(); draw(); }
-          );
+        { label: 'Сформувати проєкт наказу про скасування зарахування (КЕП)', min: 1, onClick: sel => {
+          openBatchCancelOrderModal(sel, pMap, appMap);
         }}
       ]
     });
 
-    workspace.replaceChildren(titleEl, note, table);
+    workspace.replaceChildren(titleEl, stepper, note, table);
     bindPersonLinks(workspace, { onRefresh: async () => { await loadData(); draw(); } });
   }
 
