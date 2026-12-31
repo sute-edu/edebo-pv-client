@@ -129,6 +129,50 @@ function renderAttendanceBadge(student) {
   return `<span class="badge-invalid">⚠ Прострочено</span>`;
 }
 
+function openDocExportWindow(title, htmlContent, docFileName) {
+  const win = window.open('', '_blank', 'width=1024,height=840');
+  if (!win) {
+    alert('Дозвольте спливаючі вікна у браузері для перегляду та друку документа.');
+    return;
+  }
+  const safeName = docFileName.replace(/[^\w\u0400-\u04FF.-]+/g, '_');
+  const toolbar = `
+    <div class="no-print" style="position:sticky;top:0;z-index:100;background:#e0f7fa;border-bottom:1px solid #00acc1;padding:8px 14px;display:flex;gap:8px;justify-content:flex-end;font-family:Roboto,Arial,sans-serif;">
+      <button type="button" onclick="window.print()" style="background:#00bcd4;color:#fff;border:0;padding:6px 14px;font-weight:bold;cursor:pointer;text-transform:uppercase;font-size:12px;">ДРУКУВАТИ / ЗБЕРЕГТИ PDF</button>
+      <button type="button" id="btn-export-doc" style="background:#00acc1;color:#fff;border:0;padding:6px 14px;font-weight:bold;cursor:pointer;text-transform:uppercase;font-size:12px;">ЗАВАНТАЖИТИ .DOC</button>
+      <button type="button" onclick="window.close()" style="background:#757575;color:#fff;border:0;padding:6px 14px;font-weight:bold;cursor:pointer;text-transform:uppercase;font-size:12px;">ЗАКРИТИ</button>
+    </div>`;
+  const script = `
+    <script>
+      document.getElementById('btn-export-doc').addEventListener('click', function () {
+        var clone = document.documentElement.cloneNode(true);
+        var tb = clone.querySelector('.no-print');
+        if (tb) tb.remove();
+        var sc = clone.querySelectorAll('script');
+        sc.forEach(function (s) { s.remove(); });
+        var docHtml = '<!DOCTYPE html><html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">' + clone.innerHTML + '</html>';
+        var blob = new Blob(['\\ufeff', docHtml], { type: 'application/msword;charset=utf-8' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = '${safeName}.doc';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      });
+    <\/script>`;
+
+  const finalHtml = htmlContent
+    .replace('<body>', `<body>${toolbar}`)
+    .replace('</body>', `${script}</body>`);
+
+  win.document.open();
+  win.document.write(finalHtml);
+  win.document.close();
+  win.document.title = title;
+}
+
 /**
  * Спільна модалка скасування запису про зарахування з накладанням КЕП.
  */
@@ -482,7 +526,6 @@ export async function renderStudentsModule(workspace) {
             order_date,
             reason: expulsion_reason
           });
-          // Обов'язкова інтеграція з грантами
           const grant = grants.find(g => Number(g.student_id) === Number(s.id));
           if (grant) {
             await updateRow('grants_finances', grant.id, {
@@ -581,7 +624,7 @@ export async function renderStudentsModule(workspace) {
 
     const stepper = renderStepper(steps, activeStep, i => {
       activeStep = i;
-      hideInactive = i !== 3; // На вкладці "Усі картки" автоматично показуємо скасовані
+      hideInactive = i !== 3;
       draw();
     });
 
@@ -682,6 +725,7 @@ export async function renderStudentsModule(workspace) {
 
 /**
  * Підмодуль 2. «Формування навчальних груп (потоків)» (#study-groups)
+ * Повноцінний двопанельний робочий стіл методиста деканату ПВ.
  */
 export async function renderStudyGroupsModule(workspace) {
   const pageTitle = 'Формування навчальних груп (потоків)';
@@ -690,24 +734,56 @@ export async function renderStudyGroupsModule(workspace) {
   let persons = [];
   let apps = [];
   let studyPlans = [];
+  let curators = [];
+
+  // Стан фільтрів та інтерфейсу
+  let formFilter = 'ALL';
+  let durationFilter = 'ALL';
+  let waveFilter = 'ALL';
+  let searchQuery = '';
+  const selectedStudentIds = new Set();
+  const collapsedClusters = new Set();
+  const expandedGroups = new Set();
 
   async function loadData() {
-    const [gData, sRes, pRes, aRes, spRes] = await Promise.all([
-      safeFetchTable('study_groups', 'id', false),
-      supabase.from('students_pv').select('*').order('id', { ascending: false }),
+    const [gData, sRes, pRes, aRes, spRes, cData] = await Promise.all([
+      safeFetchTable('study_groups', 'group_code', true),
+      supabase.from('students_pv').select('*').order('id', { ascending: true }),
       supabase.from('physical_persons').select('*').order('last_name'),
       supabase.from('applications').select('*'),
-      supabase.from('study_plans').select('*').order('plan_name')
+      supabase.from('study_plans').select('*').order('plan_name'),
+      safeFetchTable('curator_assignments', 'id', false)
     ]);
     groups = gData;
     students = sRes.data || [];
     persons = pRes.data || [];
     apps = aRes.data || [];
     studyPlans = spRes.data || [];
+    curators = cData;
   }
 
-  function countActiveInGroup(groupCode) {
-    return students.filter(s => s.status === 'Навчається' && s.group_code === groupCode).length;
+  function getGroupStudents(groupCode) {
+    return students.filter(s => s.status === 'Навчається' && s.group_code === groupCode);
+  }
+
+  function getGroupCurator(groupCode) {
+    return curators.find(c => c.group_code === groupCode) || null;
+  }
+
+  function getStudentDuration(stu, spMap) {
+    if (stu.duration_months) return Number(stu.duration_months);
+    const sp = spMap.get(Number(stu.study_plan_id));
+    return Number(sp?.duration_months || 6);
+  }
+
+  function getGroupSubjectLabel(g) {
+    if (g.is_interdisciplinary_stream) {
+      return g.elective_subject || 'Міжпредметний потік (підгрупи)';
+    }
+    if (g.elective_subject === 'Іноземна мова' && g.elective_lang_detail) {
+      return `${g.elective_subject} (${g.elective_lang_detail})`;
+    }
+    return g.elective_subject || '—';
   }
 
   function openGroupFormModal(row = null) {
@@ -722,14 +798,14 @@ export async function renderStudyGroupsModule(workspace) {
     ).join('');
 
     const modal = openModal({
-      title: row ? `Редагувати групу (ID: ${row.id})` : 'Створити навчальну групу',
+      title: row ? `Редагувати навчальну групу (ID: ${row.id})` : 'Створити навчальну групу',
       primaryBtnText: 'ЗБЕРЕГТИ',
       wide: true,
       bodyHtml: `
         <div class="form-grid">
-          <label class="field">Шифр групи *<input name="group_code" value="${escapeHtml(row?.group_code || '')}" placeholder="ПВ-2026-Д1"></label>
-          <label class="field">Назва потоку / групи *<input name="group_name" value="${escapeHtml(row?.group_name || '')}" placeholder="Денний потік (Історія України)"></label>
-          <label class="field">Форма навчання *
+          <label class="field">Шифр групи *<input name="group_code" value="${escapeHtml(row?.group_code || '')}" placeholder="ПВ-01"></label>
+          <label class="field">Назва потоку / групи *<input name="group_name" value="${escapeHtml(row?.group_name || '')}" placeholder="Денний потік (Англійська мова)"></label>
+          <label class="field">Форма підготовки *
             <select name="study_form">
               <option value="Денна" ${row?.study_form === 'Денна' ? 'selected' : ''}>Денна</option>
               <option value="Дистанційна" ${row?.study_form === 'Дистанційна' ? 'selected' : ''}>Дистанційна</option>
@@ -744,15 +820,20 @@ export async function renderStudyGroupsModule(workspace) {
           <label class="field" id="grp-lang-wrap" style="display:${row?.elective_subject === 'Іноземна мова' ? 'block' : 'none'};">Деталізація іноземної мови
             <select name="elective_lang_detail">${langOpts}</select>
           </label>
-          <label class="field">Ліміт місць<input type="number" name="max_students" value="${escapeHtml(row?.max_students || 30)}"></label>
+          <label class="field">Максимальна наповнюваність (ліміт місць)<input type="number" name="max_students" value="${escapeHtml(row?.max_students || 25)}" min="1"></label>
         </div>
+        <label class="checkbox-inline" style="margin-top:6px;">
+          <input type="checkbox" name="is_interdisciplinary_stream" ${row?.is_interdisciplinary_stream ? 'checked' : ''}>
+          Міжпредметний потік (дозволити об'єднання різних 4-х предметів)
+        </label>
         <p class="error"></p>
       `,
       async onPrimaryClick(m) {
         const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
         const group_code = val('group_code');
         const group_name = val('group_name');
-        const elective_subject = val('elective_subject');
+        const is_interdisciplinary_stream = m.querySelector('[name="is_interdisciplinary_stream"]').checked;
+        const elective_subject = is_interdisciplinary_stream ? 'Міжпредметний потік (підгрупи)' : val('elective_subject');
         if (!group_code || !group_name) {
           m.querySelector('.error').textContent = 'Вкажіть шифр та назву навчальної групи.';
           return false;
@@ -763,8 +844,9 @@ export async function renderStudyGroupsModule(workspace) {
           study_form: val('study_form'),
           study_plan_id: Number(val('study_plan_id')) || null,
           elective_subject,
-          elective_lang_detail: elective_subject === 'Іноземна мова' ? val('elective_lang_detail') : null,
-          max_students: Number(val('max_students')) || 30
+          elective_lang_detail: (!is_interdisciplinary_stream && elective_subject === 'Іноземна мова') ? val('elective_lang_detail') : null,
+          max_students: Number(val('max_students')) || 25,
+          is_interdisciplinary_stream
         };
         if (row) {
           await updateRow('study_groups', row.id, payload);
@@ -785,112 +867,906 @@ export async function renderStudyGroupsModule(workspace) {
     });
   }
 
-  function openEnrollIntoGroupModal(selectedStudents) {
-    if (!groups.length) {
-      alert('Спершу створіть хоча б одну навчальну групу у верхньому блоці.');
+  /**
+   * Переміщення обраних слухачів у групу з форматно-логічними перевірками.
+   */
+  async function assignSelectedToGroup(group) {
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+    const selectedList = students.filter(s => selectedStudentIds.has(Number(s.id)));
+    if (selectedList.length === 0) return;
+
+    // 1. ЖОРСТКИЙ КОНТРОЛЬ ФОРМИ ПІДГОТОВКИ (БЛОКУЮЧИЙ)
+    const wrongForm = selectedList.filter(s => s.study_form !== group.study_form);
+    if (wrongForm.length > 0) {
+      alert(
+        `БЛОКУВАННЯ ПЕРЕМІЩЕННЯ!\n\n` +
+        `Категорично заборонено об'єднувати в одну академічну групу слухачів Денної та Дистанційної форм.\n` +
+        `Група «${group.group_code}» має форму «${group.study_form}», але серед виділених слухачів (${wrongForm.length} осіб) інша форма підготовки.`
+      );
       return;
     }
-    const groupOpts = groups.map(g => {
-      const cnt = countActiveInGroup(g.group_code);
-      return `<option value="${escapeHtml(g.group_code)}">${escapeHtml(g.group_code)} — ${escapeHtml(g.group_name)} [${escapeHtml(g.study_form)}, ${escapeHtml(g.elective_subject || '')}] (${cnt}/${g.max_students || 30})</option>`;
+
+    const doCommit = async (convertToStream = false) => {
+      for (const s of selectedList) {
+        await updateRow('students_pv', s.id, { group_code: group.group_code });
+        selectedStudentIds.delete(Number(s.id));
+        await logAudit('study_groups', 'ENROLL_TO_GROUP', s.id, `Слухача ID ${s.id} зараховано у групу ${group.group_code}`);
+      }
+      if (convertToStream && !group.is_interdisciplinary_stream) {
+        await updateRow('study_groups', group.id, {
+          is_interdisciplinary_stream: true,
+          elective_subject: 'Міжпредметний потік (підгрупи)',
+          elective_lang_detail: null
+        });
+        await logAudit('study_groups', 'CONVERT_TO_STREAM', group.id, `Групу ${group.group_code} переведено у міжпредметний потік`);
+      }
+      expandedGroups.add(group.group_code);
+      await loadData();
+      draw();
+    };
+
+    // 2. КОНТРОЛЬ ВИБІРКОВОГО 4-ГО ПРЕДМЕТА ТА 3. ГРАНИЧНОЇ ЧИСЕЛЬНОСТІ (ПОПЕРЕДЖУВАЛЬНИЙ)
+    const groupSubjLabel = getGroupSubjectLabel(group);
+    const wrongSubj = group.is_interdisciplinary_stream
+      ? []
+      : selectedList.filter(s => formatSubject(appMap.get(Number(s.application_id))) !== groupSubjLabel);
+
+    const currentCount = getGroupStudents(group.group_code).length;
+    const maxLimit = Number(group.max_students) || 25;
+    const willExceed = (currentCount + selectedList.length) > maxLimit;
+
+    if (wrongSubj.length > 0 || willExceed) {
+      const warnings = [];
+      if (wrongSubj.length > 0) {
+        warnings.push(
+          `У <b>${wrongSubj.length}</b> обраних слухачів профільний 4-й предмет відрізняється від предмета групи <b>«${escapeHtml(groupSubjLabel)}»</b>.`
+        );
+      }
+      if (willExceed) {
+        warnings.push(
+          `Після додавання чисельність групи становитиме <b>${currentCount + selectedList.length} / ${maxLimit}</b> слухачів (перевищення ліміту місць!).`
+        );
+      }
+
+      openModal({
+        title: `Попередження при комплектуванні групи ${group.group_code}`,
+        primaryBtnText: 'ПІДТВЕРДИТИ ВКЛЮЧЕННЯ',
+        bodyHtml: `
+          <div class="ed-notice-warn">${warnings.join('<br>')}</div>
+          ${wrongSubj.length > 0 ? `
+            <label class="checkbox-inline" style="margin-top:8px;">
+              <input type="checkbox" name="convert_stream" checked>
+              Перевести групу «${escapeHtml(group.group_code)}» у статус <b>міжпредметного потоку</b>
+            </label>
+          ` : ''}
+          <p style="margin-top:6px;">Все одно включити <b>${selectedList.length}</b> обраних слухачів до групи?</p>
+        `,
+        async onPrimaryClick(m) {
+          const convert = Boolean(m.querySelector('[name="convert_stream"]')?.checked);
+          await doCommit(convert);
+        }
+      });
+      return;
+    }
+
+    await doCommit(false);
+  }
+
+  /**
+   * 4. Модальне вікно «Автоматичне комплектування навчальних груп»
+   */
+  function openAutoGroupModal() {
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+
+    const modal = openModal({
+      title: 'Автоматичне комплектування навчальних груп',
+      primaryBtnText: 'СФОРМУВАТИ ПРОТОКОЛ',
+      wide: true,
+      bodyHtml: `
+        <div class="card-section">
+          <div class="card-section-title">1. Параметри авторозподілу</div>
+          <div class="card-section-body">
+            <div class="form-grid-3">
+              <label class="field">Форма підготовки
+                <select name="auto_form">
+                  <option value="Денна">Денна</option>
+                  <option value="Дистанційна">Дистанційна</option>
+                </select>
+              </label>
+              <label class="field">Хвиля зарахування
+                <select name="auto_wave">
+                  <option value="ALL">Усі хвилі</option>
+                  <option value="До 1 грудня">До 1 грудня</option>
+                  <option value="До 1 березня">До 1 березня</option>
+                </select>
+              </label>
+              <label class="field">Префікс шифру груп *
+                <input name="prefix" value="ПВ-Д" placeholder="ПВ-Д / ПВ-ДН">
+              </label>
+              <label class="field">Мінімальна чисельність
+                <input type="number" name="min_size" value="12" min="1">
+              </label>
+              <label class="field">Максимальна чисельність
+                <input type="number" name="max_size" value="25" min="2">
+              </label>
+            </div>
+            <label class="checkbox-inline" style="margin-top:6px;">
+              <input type="checkbox" name="merge_small" checked>
+              Об'єднувати нечисленні предмети (&lt; мін. чисельності) у спільний міжпредметний потік
+            </label>
+            <div style="margin-top:8px;">
+              <button type="button" class="btn small secondary" id="btn-run-preview">⚡ РОЗРАХУВАТИ ПОПЕРЕДНІЙ ПРОТОКОЛ</button>
+            </div>
+          </div>
+        </div>
+        <div id="auto-preview-area">
+          <div class="info-note">Налаштуйте параметри та натисніть <b>«РОЗРАХУВАТИ ПОПЕРЕДНІЙ ПРОТОКОЛ»</b> для перегляду запропонованих груп перед записом у БД.</div>
+        </div>
+        <p class="error" id="auto-err"></p>
+      `,
+      async onPrimaryClick() {
+        if (!proposedGroups || proposedGroups.length === 0) {
+          modal.querySelector('#auto-err').textContent = 'Спершу розрахуйте попередній протокол розподілу.';
+          return false;
+        }
+        for (const pg of proposedGroups) {
+          await insertRow('study_groups', {
+            group_code: pg.group_code,
+            group_name: pg.group_name,
+            study_form: pg.study_form,
+            study_plan_id: pg.study_plan_id,
+            elective_subject: pg.elective_subject,
+            elective_lang_detail: pg.elective_lang_detail,
+            max_students: pg.max_students,
+            is_interdisciplinary_stream: pg.is_interdisciplinary_stream
+          });
+          for (const stu of pg.students) {
+            await updateRow('students_pv', stu.id, { group_code: pg.group_code });
+            selectedStudentIds.delete(Number(stu.id));
+          }
+          await logAudit('study_groups', 'AUTO_CREATE_GROUP', pg.group_code, `Автокомплектування: створено групу ${pg.group_code} (${pg.students.length} осіб)`);
+        }
+        alert(`Успішно створено ${proposedGroups.length} навчальних груп та розподілено слухачів.`);
+        await loadData();
+        draw();
+      }
+    });
+
+    let proposedGroups = null;
+    const formSel = modal.querySelector('[name="auto_form"]');
+    const prefixInp = modal.querySelector('[name="prefix"]');
+    formSel.addEventListener('change', () => {
+      prefixInp.value = formSel.value === 'Дистанційна' ? 'ПВ-ДН' : 'ПВ-Д';
+    });
+
+    const pMap = new Map(persons.map(p => [Number(p.id), p]));
+
+    modal.querySelector('#btn-run-preview').addEventListener('click', () => {
+      const study_form = formSel.value;
+      const wave = modal.querySelector('[name="auto_wave"]').value;
+      const prefix = prefixInp.value.trim() || (study_form === 'Дистанційна' ? 'ПВ-ДН' : 'ПВ-Д');
+      const minSize = Math.max(1, Number(modal.querySelector('[name="min_size"]').value) || 12);
+      const maxSize = Math.max(minSize, Number(modal.querySelector('[name="max_size"]').value) || 25);
+      const mergeSmall = modal.querySelector('[name="merge_small"]').checked;
+      const errEl = modal.querySelector('#auto-err');
+      const previewArea = modal.querySelector('#auto-preview-area');
+      const primaryBtn = modal.querySelector('.primary');
+
+      errEl.textContent = '';
+
+      const pool = students.filter(s => {
+        if (s.status !== 'Навчається' || s.group_code) return false;
+        if (s.study_form !== study_form) return false;
+        if (wave !== 'ALL') {
+          const app = appMap.get(Number(s.application_id));
+          if (!app || app.enrollment_wave !== wave) return false;
+        }
+        return true;
+      });
+
+      if (pool.length === 0) {
+        proposedGroups = null;
+        previewArea.innerHTML = '<div class="ed-notice-warn">Немає нерозподілених слухачів за заданими фільтрами.</div>';
+        return;
+      }
+
+      // Кластеризація за 4-м предметом (з мовою)
+      const clusters = new Map();
+      for (const s of pool) {
+        const app = appMap.get(Number(s.application_id));
+        const subj = formatSubject(app);
+        if (!clusters.has(subj)) clusters.set(subj, []);
+        clusters.get(subj).push({ stu: s, app });
+      }
+
+      const existingCodes = new Set(groups.map(g => g.group_code));
+      let seq = 1;
+      const nextCode = () => {
+        let code;
+        do {
+          code = `${prefix}-${String(seq++).padStart(2, '0')}`;
+        } while (existingCodes.has(code));
+        existingCodes.add(code);
+        return code;
+      };
+
+      const result = [];
+      const smallRemainder = [];
+
+      for (const [subj, items] of clusters.entries()) {
+        if (items.length >= minSize) {
+          const groupCount = Math.ceil(items.length / maxSize);
+          const baseSize = Math.floor(items.length / groupCount);
+          const extra = items.length % groupCount;
+          let offset = 0;
+          for (let i = 0; i < groupCount; i++) {
+            const size = baseSize + (i < extra ? 1 : 0);
+            const slice = items.slice(offset, offset + size);
+            offset += size;
+            const code = nextCode();
+            const firstApp = slice[0].app || {};
+            result.push({
+              group_code: code,
+              group_name: `${study_form} група (${subj})`,
+              study_form,
+              study_plan_id: slice[0].stu.study_plan_id || null,
+              elective_subject: firstApp.elective_subject || subj,
+              elective_lang_detail: firstApp.elective_lang_detail || null,
+              max_students: maxSize,
+              is_interdisciplinary_stream: false,
+              display_subject: subj,
+              students: slice.map(x => x.stu)
+            });
+          }
+        } else if (mergeSmall) {
+          smallRemainder.push(...items);
+        } else {
+          const code = nextCode();
+          const firstApp = items[0].app || {};
+          result.push({
+            group_code: code,
+            group_name: `${study_form} група (${subj})`,
+            study_form,
+            study_plan_id: items[0].stu.study_plan_id || null,
+            elective_subject: firstApp.elective_subject || subj,
+            elective_lang_detail: firstApp.elective_lang_detail || null,
+            max_students: maxSize,
+            is_interdisciplinary_stream: false,
+            display_subject: subj,
+            students: items.map(x => x.stu)
+          });
+        }
+      }
+
+      if (smallRemainder.length > 0) {
+        const streamCount = Math.ceil(smallRemainder.length / maxSize);
+        const baseSize = Math.floor(smallRemainder.length / streamCount);
+        const extra = smallRemainder.length % streamCount;
+        let offset = 0;
+        for (let i = 0; i < streamCount; i++) {
+          const size = baseSize + (i < extra ? 1 : 0);
+          const slice = smallRemainder.slice(offset, offset + size);
+          offset += size;
+          const code = nextCode();
+          result.push({
+            group_code: code,
+            group_name: `${study_form} міжпредметний потік`,
+            study_form,
+            study_plan_id: slice[0].stu.study_plan_id || null,
+            elective_subject: 'Міжпредметний потік (підгрупи)',
+            elective_lang_detail: null,
+            max_students: maxSize,
+            is_interdisciplinary_stream: true,
+            display_subject: 'Міжпредметний потік (підгрупи)',
+            students: slice.map(x => x.stu)
+          });
+        }
+      }
+
+      proposedGroups = result;
+      primaryBtn.textContent = 'ЗАТВЕРДИТИ ТА ЗАПИСАТИ В БД';
+
+      const rowsHtml = result.map(pg => `
+        <tr>
+          <td><b>${escapeHtml(pg.group_code)}</b></td>
+          <td>${escapeHtml(pg.study_form)}</td>
+          <td>${escapeHtml(pg.display_subject)}${pg.is_interdisciplinary_stream ? ' <span class="badge-pending">[Потік]</span>' : ''}</td>
+          <td style="text-align:center;"><b>${pg.students.length}</b> / ${pg.max_students}</td>
+          <td style="white-space:normal;">${pg.students.map(st => escapeHtml(personName(pMap.get(Number(st.person_id))))).join(', ')}</td>
+        </tr>`).join('');
+
+      previewArea.innerHTML = `
+        <div class="card-section">
+          <div class="card-section-title">2. Попередній протокол розподілу (груп: ${result.length}, слухачів: ${pool.length})</div>
+          <div class="card-section-body">
+            <table class="kv-table">
+              <thead><tr><th>Шифр</th><th>Форма</th><th>Предмет / Потік</th><th>К-сть</th><th>Поіменний перелік</th></tr></thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>`;
+    });
+  }
+
+  /**
+   * 5. Реорганізація малокомплектних груп («Об'єднати дві групи в одну»)
+   */
+  function openMergeGroupsModal() {
+    if (groups.length < 2) {
+      alert('Для об’єднання необхідно мати щонайменше 2 сформовані навчальні групи.');
+      return;
+    }
+
+    const opts = groups.map(g => {
+      const cnt = getGroupStudents(g.group_code).length;
+      return `<option value="${escapeHtml(g.id)}">${escapeHtml(g.group_code)} — ${escapeHtml(g.study_form)} (${cnt} осіб)</option>`;
     }).join('');
 
     openModal({
-      title: `Зарахувати виділених у групу (${selectedStudents.length} слухачів)`,
-      primaryBtnText: 'ЗАРАХУВАТИ В ГРУПУ',
+      title: 'Реорганізація: об’єднати дві групи в одну',
+      primaryBtnText: 'ОБ’ЄДНАТИ ГРУПИ',
       bodyHtml: `
-        <label class="field">Оберіть цільову групу *
-          <select name="group_code">${groupOpts}</select>
+        <div class="info-note">Усі слухачі з <b>групи-джерела</b> будуть перенесені в <b>цільову групу</b> (однієї форми підготовки), після чого порожня група-джерело буде видалена.</div>
+        <label class="field">Група-джерело (буде розформована) *
+          <select name="source_id">${opts}</select>
+        </label>
+        <label class="field">Цільова група (залишається) *
+          <select name="target_id">${opts}</select>
         </label>
         <p class="error"></p>
       `,
       async onPrimaryClick(m) {
-        const group_code = m.querySelector('[name="group_code"]').value;
-        for (const s of selectedStudents) {
-          await updateRow('students_pv', s.id, { group_code });
-          await logAudit('study_groups', 'ENROLL_TO_GROUP', s.id, `Слухача ID ${s.id} зараховано у групу ${group_code}`);
+        const srcId = Number(m.querySelector('[name="source_id"]').value);
+        const tgtId = Number(m.querySelector('[name="target_id"]').value);
+        const errEl = m.querySelector('.error');
+
+        if (srcId === tgtId) {
+          errEl.textContent = 'Група-джерело та цільова група не можуть збігатися.';
+          return false;
         }
+        const src = groups.find(g => Number(g.id) === srcId);
+        const tgt = groups.find(g => Number(g.id) === tgtId);
+        if (!src || !tgt) return false;
+
+        if (src.study_form !== tgt.study_form) {
+          errEl.textContent = `Неможливо об’єднати групи різних форм підготовки (${src.study_form} та ${tgt.study_form}).`;
+          return false;
+        }
+
+        const srcStudents = getGroupStudents(src.group_code);
+        for (const s of srcStudents) {
+          await updateRow('students_pv', s.id, { group_code: tgt.group_code });
+        }
+        await deleteRow('study_groups', src.id);
+        await logAudit('study_groups', 'MERGE_GROUPS', tgt.id, `Об'єднано групу ${src.group_code} (${srcStudents.length} осіб) у ${tgt.group_code}`);
+        expandedGroups.add(tgt.group_code);
         await loadData();
         draw();
       }
     });
   }
 
+  /**
+   * 6.1. Друкована форма «Поіменний список навчальної групи» (A4)
+   */
+  function printGroupRoster(group) {
+    const pMap = new Map(persons.map(p => [Number(p.id), p]));
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+    const curator = getGroupCurator(group.group_code);
+    const list = getGroupStudents(group.group_code);
+
+    const rowsHtml = list.map((s, idx) => {
+      const p = pMap.get(Number(s.person_id)) || {};
+      const app = appMap.get(Number(s.application_id)) || {};
+      return `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td>${escapeHtml(personName(p))}</td>
+          <td style="text-align:center;">${escapeHtml(s.id)}</td>
+          <td style="text-align:center;">${escapeHtml(s.category_code || '—')}</td>
+          <td>${escapeHtml(formatSubject(app))}</td>
+          <td>${escapeHtml(s.funding_source || '—')}</td>
+          <td style="text-align:center;">${app.needs_dormitory ? 'Так' : 'Ні'}</td>
+        </tr>`;
+    }).join('') || '<tr><td colspan="7" style="text-align:center;">У групі ще немає слухачів</td></tr>';
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Список групи ${escapeHtml(group.group_code)}</title>
+  <style>
+    @page { size: A4; margin: 15mm 15mm 15mm 20mm; }
+    body { font-family: "Times New Roman", serif; font-size: 11pt; color: #000; margin: 0; padding: 0; background: #fff; }
+    .page { width: 210mm; margin: 0 auto; padding: 15mm 15mm 15mm 20mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .header { text-align: center; font-weight: bold; margin-bottom: 14px; line-height: 1.3; }
+    h2 { text-align: center; text-transform: uppercase; font-size: 13pt; margin: 10px 0; }
+    .meta { margin-bottom: 12px; font-size: 11pt; line-height: 1.4; }
+    table { width: 100%; border-collapse: collapse; font-size: 10pt; }
+    th, td { border: 1px solid #000; padding: 4px 5px; }
+    th { background: #f2f2f2; text-align: center; }
+    .signs { margin-top: 28px; display: flex; justify-content: space-between; font-size: 11pt; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ<br>
+      ДЕРЖАВНИЙ ТОРГОВЕЛЬНО-ЕКОНОМІЧНИЙ УНІВЕРСИТЕТ<br>
+      Підготовче відділення «Відкритий шлях до вищої освіти»
+    </div>
+    <h2>Поіменний список навчальної групи ${escapeHtml(group.group_code)}</h2>
+    <div class="meta">
+      <div><b>Назва потоку/групи:</b> ${escapeHtml(group.group_name || '—')}</div>
+      <div><b>Форма підготовки:</b> ${escapeHtml(group.study_form || '—')} &nbsp;|&nbsp; <b>4-й предмет:</b> ${escapeHtml(getGroupSubjectLabel(group))}</div>
+      <div><b>Закріплений куратор:</b> ${escapeHtml(curator?.curator_full_name || '— не призначено')} &nbsp;|&nbsp; <b>Кількість слухачів:</b> ${list.length}</div>
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:6%;">№ з/п</th>
+          <th style="width:28%;">ПІБ слухача</th>
+          <th style="width:9%;">ID картки</th>
+          <th style="width:8%;">Кат. (1–9)</th>
+          <th style="width:19%;">4-й предмет</th>
+          <th style="width:20%;">Джерело фінансування</th>
+          <th style="width:10%;">Гуртожиток</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="signs">
+      <div>Завідувач підготовчого відділення ______________ / ________________ /</div>
+      <div>Старший куратор ______________ / Ісіков Я. А. /</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow(`Список групи ${group.group_code}`, html, `Список_групи_${group.group_code}`);
+  }
+
+  /**
+   * 6.2. Друкована форма «Зведена відомість розподілу слухачів по навчальних групах» (A4)
+   */
+  function printSummaryDistribution() {
+    let totalAll = 0;
+    let totalDay = 0;
+    let totalRemote = 0;
+    let totalBudget = 0;
+    let totalContract = 0;
+    let totalGrantCat = 0;
+
+    const rowsHtml = groups.map((g, idx) => {
+      const list = getGroupStudents(g.group_code);
+      const cnt = list.length;
+      const dayCnt = list.filter(s => s.study_form === 'Денна').length;
+      const remCnt = list.filter(s => s.study_form === 'Дистанційна').length;
+      const budCnt = list.filter(s => String(s.funding_source || '').includes('бюджет')).length;
+      const conCnt = cnt - budCnt;
+      const grantCnt = list.filter(s => {
+        const c = Number(s.category_code);
+        return c >= 1 && c <= 4;
+      }).length;
+
+      totalAll += cnt;
+      totalDay += dayCnt;
+      totalRemote += remCnt;
+      totalBudget += budCnt;
+      totalContract += conCnt;
+      totalGrantCat += grantCnt;
+
+      return `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td><b>${escapeHtml(g.group_code)}</b></td>
+          <td>${escapeHtml(getGroupSubjectLabel(g))}</td>
+          <td style="text-align:center;">${escapeHtml(g.study_form)}</td>
+          <td style="text-align:center;"><b>${cnt}</b> / ${g.max_students || 25}</td>
+          <td style="text-align:center;">${budCnt}</td>
+          <td style="text-align:center;">${conCnt}</td>
+          <td style="text-align:center;">${grantCnt}</td>
+        </tr>`;
+    }).join('') || '<tr><td colspan="8" style="text-align:center;">Навчальні групи ще не сформовані</td></tr>';
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Зведена відомість розподілу слухачів</title>
+  <style>
+    @page { size: A4; margin: 15mm; }
+    body { font-family: "Times New Roman", serif; font-size: 11pt; color: #000; margin: 0; padding: 0; background: #fff; }
+    .page { width: 210mm; margin: 0 auto; padding: 15mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .header { text-align: center; font-weight: bold; margin-bottom: 14px; }
+    h2 { text-align: center; text-transform: uppercase; font-size: 13pt; margin: 10px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 10pt; margin-top: 10px; }
+    th, td { border: 1px solid #000; padding: 4px 6px; }
+    th { background: #f2f2f2; text-align: center; }
+    tfoot td { font-weight: bold; background: #fafafa; }
+    .signs { margin-top: 28px; display: flex; justify-content: space-between; font-size: 11pt; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ<br>
+      ДЕРЖАВНИЙ ТОРГОВЕЛЬНО-ЕКОНОМІЧНИЙ УНІВЕРСИТЕТ<br>
+      Підготовче відділення «Відкритий шлях до вищої освіти»
+    </div>
+    <h2>Зведена відомість розподілу слухачів по навчальних групах</h2>
+    <div style="margin-bottom:10px;font-size:10.5pt;">
+      <b>Дата формування:</b> ${escapeHtml(formatDateUA(new Date().toISOString()))} &nbsp;|&nbsp;
+      <b>Всього груп:</b> ${groups.length} &nbsp;|&nbsp;
+      <b>Не розподілено:</b> ${students.filter(s => s.status === 'Навчається' && !s.group_code).length} осіб
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th>№</th>
+          <th>Шифр групи</th>
+          <th>4-й предмет / Потік</th>
+          <th>Форма</th>
+          <th>Зарах. / Ліміт</th>
+          <th>Бюджет</th>
+          <th>Контракт</th>
+          <th>Кат. 1–4 (грант)</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+      <tfoot>
+        <tr>
+          <td colspan="4" style="text-align:right;">РАЗОМ ПО ПВ (денна: ${totalDay}, дистанційна: ${totalRemote}):</td>
+          <td style="text-align:center;">${totalAll}</td>
+          <td style="text-align:center;">${totalBudget}</td>
+          <td style="text-align:center;">${totalContract}</td>
+          <td style="text-align:center;">${totalGrantCat}</td>
+        </tr>
+      </tfoot>
+    </table>
+    <div class="signs">
+      <div>Завідувач підготовчого відділення ______________ / ________________ /</div>
+      <div>Старший куратор ______________ / Ісіков Я. А. /</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow('Зведена відомість розподілу слухачів', html, `Зведена_відомість_ПВ_${formatDateUA(new Date().toISOString())}`);
+  }
+
   function draw() {
-    const pMap = new Map(persons.map(p => [p.id, p]));
-    const spMap = new Map(studyPlans.map(sp => [sp.id, sp.plan_name]));
-    const appMap = new Map(apps.map(a => [a.id, a]));
+    const pMap = new Map(persons.map(p => [Number(p.id), p]));
+    const spMap = new Map(studyPlans.map(sp => [Number(sp.id), sp]));
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+
+    const allUnassigned = students.filter(s => s.status === 'Навчається' && !s.group_code);
+    const dayUnassignedCount = allUnassigned.filter(s => s.study_form === 'Денна').length;
+    const remUnassignedCount = allUnassigned.filter(s => s.study_form === 'Дистанційна').length;
+
+    const q = searchQuery.trim().toLowerCase();
+
+    // Відфільтрований нерозподілений контингент
+    const filteredUnassigned = allUnassigned.filter(s => {
+      const app = appMap.get(Number(s.application_id)) || {};
+      const dur = getStudentDuration(s, spMap);
+      if (formFilter !== 'ALL' && s.study_form !== formFilter) return false;
+      if (durationFilter !== 'ALL' && dur !== Number(durationFilter)) return false;
+      if (waveFilter !== 'ALL' && app.enrollment_wave !== waveFilter) return false;
+      if (q) {
+        const p = pMap.get(Number(s.person_id));
+        const hay = `${s.id} ${personName(p)} ${p?.rnokpp || ''} ${formatSubject(app)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    // Кластеризація за 4-м предметом
+    const clusters = new Map();
+    for (const s of filteredUnassigned) {
+      const app = appMap.get(Number(s.application_id)) || {};
+      const subj = formatSubject(app);
+      if (!clusters.has(subj)) clusters.set(subj, []);
+      clusters.get(subj).push({ stu: s, app, p: pMap.get(Number(s.person_id)) || {} });
+    }
+    const sortedClusterEntries = [...clusters.entries()].sort((a, b) => b[1].length - a[1].length);
+
+    // Відфільтровані групи
+    const filteredGroups = groups.filter(g => {
+      if (formFilter !== 'ALL' && g.study_form !== formFilter) return false;
+      if (q) {
+        const hay = `${g.group_code} ${g.group_name || ''} ${getGroupSubjectLabel(g)}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const selectedCount = selectedStudentIds.size;
 
     const titleEl = document.createElement('h2');
     titleEl.className = 'page-title';
     titleEl.textContent = pageTitle;
 
-    // Верхній блок — Реєстр навчальних груп
-    const groupsTable = renderEdeboTable({
-      title: 'Реєстр навчальних груп',
-      columns: [
-        { key: 'id', label: 'ID' },
-        { key: 'group_code', label: 'Шифр групи' },
-        { key: 'group_name', label: 'Назва потоку/групи' },
-        { key: 'study_form', label: 'Форма навчання' },
-        { key: 'elective_subject', label: '4-й предмет на вибір', render: r =>
-          escapeHtml(r.elective_subject === 'Іноземна мова' && r.elective_lang_detail ? `${r.elective_subject} (${r.elective_lang_detail})` : (r.elective_subject || '—')) },
-        { key: 'study_plan_id', label: 'Освітня програма', render: r => escapeHtml(spMap.get(r.study_plan_id) || '—') },
-        { key: 'capacity', label: 'Зараховано / Ліміт', render: r => `${countActiveInGroup(r.group_code)} / ${r.max_students || 30}` }
-      ],
-      rows: groups,
-      hideInactive: false,
-      actions: [
-        { label: 'Створити навчальну групу', onClick: () => openGroupFormModal() },
-        { label: 'Редагувати групу', min: 1, max: 1, onClick: ([g]) => openGroupFormModal(g) },
-        { label: 'Видалити порожню групу', min: 1, max: 1, onClick: ([g]) => {
-          const cnt = countActiveInGroup(g.group_code);
-          if (cnt > 0) {
-            alert(`Заборонено видалення: у групі «${g.group_code}» є активні слухачі (${cnt} осіб).`);
-            return;
-          }
-          openModal({
-            title: 'Видалення навчальної групи',
-            primaryBtnText: 'ВИДАЛИТИ',
-            bodyHtml: `<p>Ви дійсно бажаєте видалити порожню групу <b>${escapeHtml(g.group_code)}</b>?</p>`,
-            async onPrimaryClick() {
-              await deleteRow('study_groups', g.id);
-              await logAudit('study_groups', 'DELETE_GROUP', g.id, `Видалено групу ${g.group_code}`);
-              await loadData();
-              draw();
-            }
-          });
-        }}
-      ]
-    });
+    // 1. Верхня панель фільтрації та головних кнопок
+    const toolbar = document.createElement('div');
+    toolbar.className = 'sg-toolbar';
+    toolbar.innerHTML = `
+      <div class="sg-filters">
+        <label>Форма:
+          <select id="sg-form-filter">
+            <option value="ALL" ${formFilter === 'ALL' ? 'selected' : ''}>Усі форми</option>
+            <option value="Денна" ${formFilter === 'Денна' ? 'selected' : ''}>Денна</option>
+            <option value="Дистанційна" ${formFilter === 'Дистанційна' ? 'selected' : ''}>Дистанційна</option>
+          </select>
+        </label>
+        <label>Тривалість:
+          <select id="sg-dur-filter">
+            <option value="ALL" ${durationFilter === 'ALL' ? 'selected' : ''}>Усі</option>
+            <option value="3" ${durationFilter === '3' ? 'selected' : ''}>3 міс.</option>
+            <option value="6" ${durationFilter === '6' ? 'selected' : ''}>6 міс.</option>
+          </select>
+        </label>
+        <label>Хвиля:
+          <select id="sg-wave-filter">
+            <option value="ALL" ${waveFilter === 'ALL' ? 'selected' : ''}>Усі хвилі</option>
+            <option value="До 1 грудня" ${waveFilter === 'До 1 грудня' ? 'selected' : ''}>До 1 грудня</option>
+            <option value="До 1 березня" ${waveFilter === 'До 1 березня' ? 'selected' : ''}>До 1 березня</option>
+          </select>
+        </label>
+        <input type="text" id="sg-search" placeholder="Пошук за ПІБ або шифром групи..." value="${escapeHtml(searchQuery)}">
+        <span class="sg-counter">
+          Не розподілено по групах: <b>${allUnassigned.length} осіб</b> (денна: ${dayUnassignedCount} / дистанційна: ${remUnassignedCount})
+        </span>
+      </div>
+      <div class="sg-actions">
+        <button type="button" class="btn small" id="btn-sg-create">+ СТВОРИТИ НАВЧАЛЬНУ ГРУПУ</button>
+        <button type="button" class="btn small secondary" id="btn-sg-auto">⚡ АВТОМАТИЧНЕ КОМПЛЕКТУВАННЯ НАВЧАЛЬНИХ ГРУП</button>
+        <button type="button" class="btn small secondary" id="btn-sg-merge">🔄 РЕОРГАНІЗАЦІЯ (ОБ'ЄДНАТИ ГРУПИ)</button>
+        <button type="button" class="btn small secondary" id="btn-sg-summary">🖨 ЗВЕДЕНА ВІДОМІСТЬ РОЗПОДІЛУ (А4)</button>
+      </div>
+    `;
 
-    // Нижній блок — Нерозподілені слухачі
-    const unassigned = students.filter(s => s.status === 'Навчається' && !s.group_code);
-    const subTitle = document.createElement('h3');
-    subTitle.className = 'page-title';
-    subTitle.style.marginTop = '12px';
-    subTitle.textContent = `Комплектування контингентом — нерозподілені слухачі (${unassigned.length})`;
+    // 2. Двопанельний робочий стіл
+    const split = document.createElement('div');
+    split.className = 'sg-split';
 
-    const unassignedTable = renderEdeboTable({
-      title: 'Нерозподілені слухачі',
-      columns: [
-        { key: 'id', label: 'ID картки' },
-        { key: 'full_name', label: 'ПІБ слухача', render: r =>
-          `<button type="button" class="person-link" data-person-id="${escapeHtml(r.person_id)}">${escapeHtml(personName(pMap.get(r.person_id)))}</button>` },
-        { key: 'study_form', label: 'Форма підготовки' },
-        { key: 'elective', label: '4-й предмет (із заяви)', render: r => escapeHtml(formatSubject(appMap.get(r.application_id))) },
-        { key: 'study_plan_id', label: 'Освітня програма', render: r => escapeHtml(spMap.get(r.study_plan_id) || '—') },
-        { key: 'category_code', label: 'Кат.' }
-      ],
-      rows: unassigned,
-      hideInactive: false,
-      actions: [
-        { label: 'Зарахувати виділених у групу', min: 1, onClick: sel => openEnrollIntoGroupModal(sel) }
-      ]
-    });
+    // Ліва панель: Нерозподілений контингент
+    const leftHtml = sortedClusterEntries.map(([subj, items]) => {
+      const isCollapsed = collapsedClusters.has(subj);
+      const allInClusterSelected = items.length > 0 && items.every(x => selectedStudentIds.has(Number(x.stu.id)));
+      const rowsHtml = items.map(({ stu, app, p }) => {
+        const checked = selectedStudentIds.has(Number(stu.id));
+        return `
+          <div class="sg-stu-row ${checked ? 'selected' : ''}" data-stu-id="${escapeHtml(stu.id)}">
+            <input type="checkbox" class="sg-stu-chk" data-stu-id="${escapeHtml(stu.id)}" ${checked ? 'checked' : ''}>
+            <div class="sg-stu-info">
+              <div class="sg-stu-name">
+                <button type="button" class="person-link" data-person-id="${escapeHtml(stu.person_id)}">${escapeHtml(personName(p))}</button>
+                <span class="sg-stu-id">#${escapeHtml(stu.id)}</span>
+              </div>
+              <div class="sg-stu-badges">
+                <span class="sg-tag">${escapeHtml(stu.study_form || '—')}</span>
+                <span class="sg-tag">Кат. ${escapeHtml(stu.category_code || '—')}</span>
+                ${app.needs_dormitory ? '<span class="sg-tag dorm">🏠 Гуртожиток</span>' : ''}
+                <span class="sg-tag">${renderAttendanceBadge(stu)}</span>
+              </div>
+            </div>
+          </div>`;
+      }).join('');
 
-    workspace.replaceChildren(titleEl, groupsTable, subTitle, unassignedTable);
+      return `
+        <div class="sg-cluster ${isCollapsed ? 'collapsed' : ''}" data-cluster="${escapeHtml(subj)}">
+          <div class="sg-cluster-head">
+            <input type="checkbox" class="sg-cluster-chk" data-cluster="${escapeHtml(subj)}" ${allInClusterSelected ? 'checked' : ''} title="Вибрати всіх у кластері">
+            <button type="button" class="sg-cluster-toggle" data-cluster="${escapeHtml(subj)}">
+              <span>${isCollapsed ? '►' : '▼'}</span>
+              <b>${escapeHtml(subj)}</b> — ${items.length} осіб
+            </button>
+          </div>
+          <div class="sg-cluster-body" ${isCollapsed ? 'hidden' : ''}>${rowsHtml}</div>
+        </div>`;
+    }).join('') || '<div class="info-note" style="margin:8px;">За обраними фільтрами нерозподілених слухачів немає.</div>';
+
+    // Права панель: Реєстр сформованих навчальних груп
+    const rightHtml = filteredGroups.map(g => {
+      const gStudents = getGroupStudents(g.group_code);
+      const cnt = gStudents.length;
+      const maxLim = Number(g.max_students) || 25;
+      const capClass = cnt > maxLim ? 'badge-invalid' : cnt < 12 ? 'badge-pending' : 'badge-valid';
+      const curator = getGroupCurator(g.group_code);
+      const sp = spMap.get(Number(g.study_plan_id));
+      const isExpanded = expandedGroups.has(g.group_code);
+
+      const gRowsHtml = gStudents.map((s, idx) => {
+        const p = pMap.get(Number(s.person_id)) || {};
+        const app = appMap.get(Number(s.application_id)) || {};
+        return `
+          <tr>
+            <td style="width:32px;text-align:center;">${idx + 1}</td>
+            <td><button type="button" class="person-link" data-person-id="${escapeHtml(s.person_id)}">${escapeHtml(personName(p))}</button></td>
+            <td style="width:52px;text-align:center;">Кат. ${escapeHtml(s.category_code || '—')}</td>
+            <td>${escapeHtml(formatSubject(app))}</td>
+            <td style="width:82px;text-align:right;">
+              <button type="button" class="btn small secondary btn-sg-return" data-stu-id="${escapeHtml(s.id)}">↩ В резерв</button>
+            </td>
+          </tr>`;
+      }).join('') || '<tr><td colspan="5" style="text-align:center;color:#757575;">Група порожня</td></tr>';
+
+      return `
+        <div class="sg-group-card">
+          <div class="sg-group-head">
+            <div class="sg-group-title">
+              <b>${escapeHtml(g.group_code)}</b> — ${escapeHtml(g.group_name || '')}
+              ${g.is_interdisciplinary_stream ? '<span class="sg-stream-badge">Міжпредметний потік</span>' : ''}
+            </div>
+            <div class="sg-group-meta">
+              <span><b>Форма:</b> ${escapeHtml(g.study_form)}</span> |
+              <span><b>Предмет:</b> ${escapeHtml(getGroupSubjectLabel(g))}</span> |
+              <span><b>Програма:</b> ${escapeHtml(sp?.plan_name || '—')}</span>
+            </div>
+            <div class="sg-group-meta">
+              <span><b>Зараховано:</b> <span class="${capClass}">${cnt} / ${maxLim} слухачів</span></span> |
+              <span><b>Куратор:</b> ${escapeHtml(curator?.curator_full_name || '— куратора не призначено')}</span>
+            </div>
+          </div>
+          <div class="sg-group-actions">
+            <button type="button" class="btn small btn-sg-enroll" data-group-id="${escapeHtml(g.id)}" ${selectedCount === 0 ? 'disabled' : ''}>
+              📥 ЗАРАХУВАТИ ОБРАНИХ (${selectedCount})
+            </button>
+            <button type="button" class="btn small secondary btn-sg-print" data-group-id="${escapeHtml(g.id)}">🖨 СПИСОК ГРУПИ</button>
+            <button type="button" class="btn small secondary btn-sg-edit" data-group-id="${escapeHtml(g.id)}">✏️ РЕД.</button>
+            <button type="button" class="btn small secondary btn-sg-disband" data-group-id="${escapeHtml(g.id)}">🗑 РОЗФОРМУВАТИ</button>
+            <span class="spacer"></span>
+            <button type="button" class="btn-actions btn-sg-toggle-roster" data-group-code="${escapeHtml(g.group_code)}">
+              ${isExpanded ? '▲ Згорнути список' : `▼ Список (${cnt})`}
+            </button>
+          </div>
+          <div class="sg-group-roster" ${isExpanded ? '' : 'hidden'}>
+            <table>
+              <thead><tr><th>№ з/п</th><th>ПІБ</th><th>Кат.</th><th>4-й предмет</th><th>Дія</th></tr></thead>
+              <tbody>${gRowsHtml}</tbody>
+            </table>
+          </div>
+        </div>`;
+    }).join('') || '<div class="info-note" style="margin:8px;">Сформованих навчальних груп ще немає. Натисніть «+ СТВОРИТИ НАВЧАЛЬНУ ГРУПУ» або запустіть автокомплектування.</div>';
+
+    split.innerHTML = `
+      <div class="sg-panel sg-left">
+        <div class="sg-panel-head">
+          <span>Нерозподілений контингент (після СКЗ) — ${filteredUnassigned.length} осіб</span>
+          ${selectedCount > 0 ? `<button type="button" class="btn-actions" id="btn-sg-clear-sel">Скинути (${selectedCount})</button>` : ''}
+        </div>
+        <div class="sg-panel-body">${leftHtml}</div>
+      </div>
+      <div class="sg-panel sg-right">
+        <div class="sg-panel-head">
+          <span>Реєстр сформованих навчальних груп (${filteredGroups.length})</span>
+        </div>
+        <div class="sg-panel-body">${rightHtml}</div>
+      </div>
+    `;
+
+    workspace.replaceChildren(titleEl, toolbar, split);
     bindPersonLinks(workspace, { onRefresh: async () => { await loadData(); draw(); } });
+
+    // Події верхньої панелі
+    toolbar.querySelector('#sg-form-filter').addEventListener('change', e => { formFilter = e.target.value; draw(); });
+    toolbar.querySelector('#sg-dur-filter').addEventListener('change', e => { durationFilter = e.target.value; draw(); });
+    toolbar.querySelector('#sg-wave-filter').addEventListener('change', e => { waveFilter = e.target.value; draw(); });
+    const searchInp = toolbar.querySelector('#sg-search');
+    searchInp.addEventListener('input', e => {
+      searchQuery = e.target.value;
+      const pos = searchInp.selectionStart;
+      draw();
+      const next = workspace.querySelector('#sg-search');
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    });
+
+    toolbar.querySelector('#btn-sg-create').addEventListener('click', () => openGroupFormModal());
+    toolbar.querySelector('#btn-sg-auto').addEventListener('click', () => openAutoGroupModal());
+    toolbar.querySelector('#btn-sg-merge').addEventListener('click', () => openMergeGroupsModal());
+    toolbar.querySelector('#btn-sg-summary').addEventListener('click', () => printSummaryDistribution());
+
+    // Події лівої панелі
+    split.querySelector('#btn-sg-clear-sel')?.addEventListener('click', () => {
+      selectedStudentIds.clear();
+      draw();
+    });
+
+    split.querySelectorAll('.sg-cluster-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.cluster;
+        if (collapsedClusters.has(key)) collapsedClusters.delete(key);
+        else collapsedClusters.add(key);
+        draw();
+      });
+    });
+
+    split.querySelectorAll('.sg-cluster-chk').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const key = chk.dataset.cluster;
+        const items = clusters.get(key) || [];
+        for (const item of items) {
+          if (chk.checked) selectedStudentIds.add(Number(item.stu.id));
+          else selectedStudentIds.delete(Number(item.stu.id));
+        }
+        draw();
+      });
+    });
+
+    split.querySelectorAll('.sg-stu-chk').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const id = Number(chk.dataset.stuId);
+        if (chk.checked) selectedStudentIds.add(id);
+        else selectedStudentIds.delete(id);
+        draw();
+      });
+    });
+
+    // Події правої панелі (групи)
+    split.querySelectorAll('.btn-sg-enroll').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const g = groups.find(x => String(x.id) === btn.dataset.groupId);
+        if (g) assignSelectedToGroup(g);
+      });
+    });
+
+    split.querySelectorAll('.btn-sg-print').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const g = groups.find(x => String(x.id) === btn.dataset.groupId);
+        if (g) printGroupRoster(g);
+      });
+    });
+
+    split.querySelectorAll('.btn-sg-edit').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const g = groups.find(x => String(x.id) === btn.dataset.groupId);
+        if (g) openGroupFormModal(g);
+      });
+    });
+
+    split.querySelectorAll('.btn-sg-disband').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const g = groups.find(x => String(x.id) === btn.dataset.groupId);
+        if (!g) return;
+        const gStudents = getGroupStudents(g.group_code);
+        openModal({
+          title: `Розформувати групу ${g.group_code}`,
+          primaryBtnText: 'РОЗФОРМУВАТИ',
+          bodyHtml: `<div class="warn-note">Усіх слухачів групи (<b>${gStudents.length} осіб</b>) буде повернуто у нерозподілений резерв (<code>group_code = NULL</code>), а саму групу видалено.</div>`,
+          async onPrimaryClick() {
+            for (const s of gStudents) {
+              await updateRow('students_pv', s.id, { group_code: null });
+            }
+            await deleteRow('study_groups', g.id);
+            await logAudit('study_groups', 'DISBAND_GROUP', g.id, `Розформовано групу ${g.group_code}, повернуто в резерв: ${gStudents.length} осіб`);
+            await loadData();
+            draw();
+          }
+        });
+      });
+    });
+
+    split.querySelectorAll('.btn-sg-toggle-roster').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const code = btn.dataset.groupCode;
+        if (expandedGroups.has(code)) expandedGroups.delete(code);
+        else expandedGroups.add(code);
+        draw();
+      });
+    });
+
+    split.querySelectorAll('.btn-sg-return').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const id = Number(btn.dataset.stuId);
+        await updateRow('students_pv', id, { group_code: null });
+        await logAudit('study_groups', 'RETURN_TO_RESERVE', id, `Слухача ID ${id} повернуто в нерозподілений резерв`);
+        await loadData();
+        draw();
+      });
+    });
   }
 
   await loadData();
