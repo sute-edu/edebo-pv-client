@@ -2,11 +2,12 @@ import { checkConnection } from './supabase-client.js';
 import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, closeModals } from './ui-components.js';
 import { renderPersonsModule } from './module-persons.js';
 import { renderAdmissionsModule, renderContractsModule, renderOrdersModule } from './module-admissions.js';
+import { renderStudentsModule, renderStudyGroupsModule, renderAttendanceControlModule } from './module-students.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
   ['Приймальна комісія ПВ', [['admissions', 'Заяви на вступ'], ['contracts', 'Контракти та оплата'], ['orders', 'Накази про зарахування']]],
-  ['Контингент слухачів', [['students', 'Картки слухачів 0 курсу'], ['attendance-control', 'Контроль 10-денного строку'], ['dormitory', 'Гуртожитки та поселення']]],
+  ['Контингент слухачів', [['students', 'Картки слухачів 0 курсу'], ['study-groups', 'Формування навчальних груп (потоків)'], ['attendance-control', 'Контроль 10-денного строку початку навчання']]],
   ['Гранти та фінанси (ПФВ)', [['grants', 'Державні гранти (Сертифікати Дії)'], ['consumer-aid', 'Споживча допомога'], ['dorm-compensation', 'Компенсація проживання в гуртожитку']]],
   ['Конструктор курсів', [['study-plans', 'Освітні програми (3–6 міс.)'], ['disciplines', 'Навчальні дисципліни (90+ год)']]],
   ['Кураторський кабінет', [['curators', 'Закріплення кураторів груп'], ['journal', 'Журнал відвідуваності та успішності']]],
@@ -145,6 +146,12 @@ async function router() {
       await renderOrdersModule(workspace);
     } else if (route === 'admissions') {
       await renderAdmissionsModule(workspace, route);
+    } else if (route === 'students') {
+      await renderStudentsModule(workspace);
+    } else if (route === 'study-groups') {
+      await renderStudyGroupsModule(workspace);
+    } else if (route === 'attendance-control') {
+      await renderAttendanceControlModule(workspace);
     } else {
       renderPage(...item);
     }
