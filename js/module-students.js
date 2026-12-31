@@ -137,16 +137,16 @@ async function safeFetchTable(table, orderBy = 'id', ascending = false) {
  */
 function renderAttendanceBadge(student) {
   if (student.actual_attendance_started === true) {
-    return '<span class="badge-valid">✓ Приступив</span>';
+    return '<span class="badge-valid">Приступив</span>';
   }
   const days = calcDaysSince(student.study_start_date);
   if (days <= 7) {
-    return `<span class="badge-valid">● Штатний контроль (${days}-й день, залиш. ${10 - days} дн.)</span>`;
+    return `<span class="badge-valid">Штатний контроль (${days}-й день, залиш. ${10 - days} дн.)</span>`;
   }
   if (days >= 8 && days <= 10) {
-    return `<span class="badge-pending">⏳ Увага: граничний строк (${days}-й день, залиш. ${10 - days} дн.)</span>`;
+    return `<span class="badge-pending">Увага: граничний строк (${days}-й день, залиш. ${10 - days} дн.)</span>`;
   }
-  return `<span class="badge-invalid">⚠ Порушено 10-денний строк (+${days - 10} дн., підлягає скасуванню)</span>`;
+  return `<span class="badge-invalid">Порушено 10-денний строк (+${days - 10} дн., підлягає скасуванню)</span>`;
 }
 
 function openDocExportWindow(title, htmlContent, docFileName) {
@@ -1006,7 +1006,7 @@ export async function renderStudyGroupsModule(workspace) {
               Об'єднувати нечисленні предмети (&lt; мін. чисельності) у спільний міжпредметний потік
             </label>
             <div style="margin-top:8px;">
-              <button type="button" class="btn small secondary" id="btn-run-preview">⚡ РОЗРАХУВАТИ ПОПЕРЕДНІЙ ПРОТОКОЛ</button>
+              <button type="button" class="btn small secondary" id="btn-run-preview">РОЗРАХУВАТИ ПОПЕРЕДНІЙ ПРОТОКОЛ</button>
             </div>
           </div>
         </div>
@@ -1519,9 +1519,9 @@ export async function renderStudyGroupsModule(workspace) {
       </div>
       <div class="sg-actions">
         <button type="button" class="btn small" id="btn-sg-create">+ СТВОРИТИ НАВЧАЛЬНУ ГРУПУ</button>
-        <button type="button" class="btn small secondary" id="btn-sg-auto">⚡ АВТОМАТИЧНЕ КОМПЛЕКТУВАННЯ НАВЧАЛЬНИХ ГРУП</button>
-        <button type="button" class="btn small secondary" id="btn-sg-merge">🔄 РЕОРГАНІЗАЦІЯ (ОБ'ЄДНАТИ ГРУПИ)</button>
-        <button type="button" class="btn small secondary" id="btn-sg-summary">🖨 ЗВЕДЕНА ВІДОМІСТЬ РОЗПОДІЛУ (А4)</button>
+        <button type="button" class="btn small secondary" id="btn-sg-auto">АВТОМАТИЧНЕ КОМПЛЕКТУВАННЯ НАВЧАЛЬНИХ ГРУП</button>
+        <button type="button" class="btn small secondary" id="btn-sg-merge">РЕОРГАНІЗАЦІЯ (ОБ'ЄДНАТИ ГРУПИ)</button>
+        <button type="button" class="btn small secondary" id="btn-sg-summary">ЗВЕДЕНА ВІДОМІСТЬ РОЗПОДІЛУ (А4)</button>
       </div>
     `;
 
@@ -1544,7 +1544,7 @@ export async function renderStudyGroupsModule(workspace) {
               <div class="sg-stu-badges">
                 <span class="sg-tag">${escapeHtml(stu.study_form || '—')}</span>
                 <span class="sg-tag">Кат. ${escapeHtml(stu.category_code || '—')}</span>
-                ${app.needs_dormitory ? '<span class="sg-tag dorm">🏠 Гуртожиток</span>' : ''}
+                ${app.needs_dormitory ? '<span class="sg-tag dorm">Гуртожиток</span>' : ''}
                 <span class="sg-tag">${renderAttendanceBadge(stu)}</span>
               </div>
             </div>
@@ -1607,11 +1607,11 @@ export async function renderStudyGroupsModule(workspace) {
           </div>
           <div class="sg-group-actions">
             <button type="button" class="btn small btn-sg-enroll" data-group-id="${escapeHtml(g.id)}" ${selectedCount === 0 ? 'disabled' : ''}>
-              📥 ЗАРАХУВАТИ ОБРАНИХ (${selectedCount})
+              ЗАРАХУВАТИ ОБРАНИХ (${selectedCount})
             </button>
-            <button type="button" class="btn small secondary btn-sg-print" data-group-id="${escapeHtml(g.id)}">🖨 СПИСОК ГРУПИ</button>
-            <button type="button" class="btn small secondary btn-sg-edit" data-group-id="${escapeHtml(g.id)}">✏️ РЕД.</button>
-            <button type="button" class="btn small secondary btn-sg-disband" data-group-id="${escapeHtml(g.id)}">🗑 РОЗФОРМУВАТИ</button>
+            <button type="button" class="btn small secondary btn-sg-print" data-group-id="${escapeHtml(g.id)}">СПИСОК ГРУПИ</button>
+            <button type="button" class="btn small secondary btn-sg-edit" data-group-id="${escapeHtml(g.id)}">РЕД.</button>
+            <button type="button" class="btn small secondary btn-sg-disband" data-group-id="${escapeHtml(g.id)}">РОЗФОРМУВАТИ</button>
             <span class="spacer"></span>
             <button type="button" class="btn-actions btn-sg-toggle-roster" data-group-code="${escapeHtml(g.group_code)}">
               ${isExpanded ? '▲ Згорнути список' : `▼ Список (${cnt})`}
