@@ -7,6 +7,7 @@ import { renderCuratorsModule, renderCuratorScheduleModule, renderJournalModule 
 import { renderGrantsModule } from './module-grants.js';
 import { renderConsumerAidModule, renderDormCompensationModule } from './module-finances.js';
 import { renderStudyPlansModule, renderDisciplinesModule } from './module-courses.js';
+import { renderExamsModule, renderCertificatesModule } from './module-attestation.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
@@ -170,6 +171,10 @@ async function router() {
       await renderDormCompensationModule(workspace);
     } else if (route === 'study-plans') {
       await renderStudyPlansModule(workspace);
+    } else if (route === 'exams') {
+      await renderExamsModule(workspace);
+    } else if (route === 'certificates') {
+      await renderCertificatesModule(workspace);
     } else if (route === 'disciplines') {
       await renderDisciplinesModule(workspace);
     } else {
