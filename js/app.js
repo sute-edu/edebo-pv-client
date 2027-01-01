@@ -3,7 +3,7 @@ import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, c
 import { renderPersonsModule } from './module-persons.js';
 import { renderAdmissionsModule, renderContractsModule, renderOrdersModule } from './module-admissions.js';
 import { renderStudentsModule, renderStudyGroupsModule, renderAttendanceControlModule } from './module-students.js';
-import { renderCuratorsModule, renderJournalModule } from './module-curators.js';
+import { renderCuratorsModule, renderCuratorScheduleModule, renderJournalModule } from './module-curators.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
@@ -11,7 +11,7 @@ const MENU = [
   ['Контингент слухачів', [['students', 'Картки слухачів 0 курсу'], ['study-groups', 'Формування навчальних груп (потоків)'], ['attendance-control', 'Контроль 10-денного строку початку навчання']]],
   ['Гранти та фінанси (ПФВ)', [['grants', 'Державні гранти (Сертифікати Дії)'], ['consumer-aid', 'Споживча допомога'], ['dorm-compensation', 'Компенсація проживання в гуртожитку']]],
   ['Конструктор курсів', [['study-plans', 'Освітні програми (3–6 міс.)'], ['disciplines', 'Навчальні дисципліни (90+ год)']]],
-  ['Кураторський кабінет', [['curators', 'Закріплення кураторів груп'], ['journal', 'Журнал відвідуваності та успішності']]],
+  ['Кураторський кабінет', [['curators', 'Закріплення кураторів груп'], ['curator-schedule', 'Графік чергувань та кураторських годин'], ['journal', 'Журнал відвідуваності та успішності']]],
   ['Атестація та свідоцтва', [['exams', 'Відомості випускних екзаменів'], ['certificates', 'Замовлення свідоцтв про закінчення ПВ']]],
   ['Адміністрування', [['directories', 'Довідники Постанови № 1628'], ['export', 'Експорт даних до ЄДЕБО / МОН'], ['audit', 'Журнал аудиту та КЕП']]]
 ];
@@ -155,6 +155,8 @@ async function router() {
       await renderAttendanceControlModule(workspace);
     } else if (route === 'curators') {
       await renderCuratorsModule(workspace);
+    } else if (route === 'curator-schedule') {
+      await renderCuratorScheduleModule(workspace);
     } else if (route === 'journal') {
       await renderJournalModule(workspace);
     } else {
