@@ -3,6 +3,7 @@ import { escapeHtml, renderStepper, renderEdeboTable, openModal, openKepModal, c
 import { renderPersonsModule } from './module-persons.js';
 import { renderAdmissionsModule, renderContractsModule, renderOrdersModule } from './module-admissions.js';
 import { renderStudentsModule, renderStudyGroupsModule, renderAttendanceControlModule } from './module-students.js';
+import { renderCuratorsModule, renderJournalModule } from './module-curators.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
@@ -152,6 +153,10 @@ async function router() {
       await renderStudyGroupsModule(workspace);
     } else if (route === 'attendance-control') {
       await renderAttendanceControlModule(workspace);
+    } else if (route === 'curators') {
+      await renderCuratorsModule(workspace);
+    } else if (route === 'journal') {
+      await renderJournalModule(workspace);
     } else {
       renderPage(...item);
     }
