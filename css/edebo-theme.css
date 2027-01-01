@@ -1,12 +1,11 @@
 /* Тема «ЄДЕБО Клієнт» */
-* { box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
+
+{ box-sizing: border-box; margin: 0; padding: 0; border-radius: 0; }
 html, body { height: 100%; }
 body { display: flex; flex-direction: column; overflow: hidden; background: #f5f5f5; color: #333333;
-  font: 12px/1.4 Roboto, Arial, Tahoma, sans-serif; }
+font: 12px/1.4 Roboto, Arial, Tahoma, sans-serif; }
 button, input, select { font: inherit; color: inherit; }
-
-/* ... existing code ... */
-
+... existing code ...
 .sg-group-roster table { table-layout: auto; }
 .sg-group-roster td { overflow: visible; text-overflow: clip; white-space: normal; }
 
@@ -32,6 +31,3 @@ button, input, select { font: inherit; color: inherit; }
 .sched-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 5px 8px; background: #fafafa; border: 1px solid #e0e0e0; border-bottom: 0; font-size: 11px; color: #424242; }
 .sched-legend-item { display: inline-flex; align-items: center; gap: 4px; }
 .sched-legend-box { display: inline-block; width: 22px; text-align: center; padding: 1px 0; font-weight: 700; font-size: 10px; }
-```eof
-
-I added the schedule grid styles for `#curator-schedule` and restored the missing `*` selector in the reset rule at the top of `css/edebo-theme.css`.
