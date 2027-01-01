@@ -1664,16 +1664,20 @@ export async function renderJournalModule(workspace) {
   let persons = [];
   let apps = [];
   let allAttendance = [];
+  let allDisciplines = [];
+  let allSyllabus = [];
   const sessionDatesByKey = new Map(); // `${groupCode}|${subject}` -> Set<isoDate>
 
   async function loadData() {
-    const [gData, aData, sRes, pRes, appRes, attRes] = await Promise.all([
+    const [gData, aData, sRes, pRes, appRes, attRes, discData, sylData] = await Promise.all([
       safeFetchTable('study_groups', 'group_code', true),
       safeFetchTable('curator_assignments', 'id', false),
       supabase.from('students_pv').select('*').order('id', { ascending: true }),
       supabase.from('physical_persons').select('*').order('last_name'),
       supabase.from('applications').select('*'),
-      safeFetchTable('attendance_records', 'lesson_date', true)
+      safeFetchTable('attendance_records', 'lesson_date', true),
+      safeFetchTable('disciplines', 'id', true),
+      safeFetchTable('discipline_syllabus', 'lesson_number', true)
     ]);
     groups = gData;
     assignments = aData;
@@ -1681,6 +1685,8 @@ export async function renderJournalModule(workspace) {
     persons = pRes.data || [];
     apps = appRes.data || [];
     allAttendance = attRes;
+    allDisciplines = discData;
+    allSyllabus = sylData;
 
     const storedGroup = sessionStorage.getItem('selected_journal_group');
     if (storedGroup && groups.some(g => g.group_code === storedGroup)) {
@@ -1705,6 +1711,39 @@ export async function renderJournalModule(workspace) {
   }
 
   function getGroupSubjects(group) {
+    const planDiscs = group?.study_plan_id
+      ? allDisciplines.filter(d => Number(d.study_plan_id) === Number(group.study_plan_id))
+      : [];
+
+    if (planDiscs.length > 0) {
+      const gStudents = students.filter(s => s.group_code === group?.group_code);
+      const appMap = new Map(apps.map(a => [Number(a.id), a]));
+      const groupElectives = new Set(
+        gStudents.map(s => formatAppSubject(appMap.get(Number(s.application_id)))).filter(Boolean)
+      );
+      if (group?.elective_subject) groupElectives.add(formatAppSubject(group));
+
+      const ordered = [];
+      for (const subj of BASE_SUBJECTS) {
+        if (planDiscs.some(d => d.subject_name === subj) && !ordered.includes(subj)) ordered.push(subj);
+      }
+      for (const d of planDiscs) {
+        const kind = d.component_kind || '';
+        const isElective = kind.includes('Вибірковий') || (d.is_required === false && !BASE_SUBJECTS.includes(d.subject_name));
+        if (isElective) {
+          if (groupElectives.size === 0 || groupElectives.has(d.subject_name) || group?.is_interdisciplinary_stream) {
+            if (!ordered.includes(d.subject_name)) ordered.push(d.subject_name);
+          }
+        }
+      }
+      for (const d of planDiscs) {
+        if (d.component_kind === 'Обов’язковий компонент' && !ordered.includes(d.subject_name)) {
+          ordered.push(d.subject_name);
+        }
+      }
+      if (ordered.length > 0) return ordered;
+    }
+
     const list = [...BASE_SUBJECTS];
     const gStudents = students.filter(s => s.group_code === group?.group_code);
     const appMap = new Map(apps.map(a => [Number(a.id), a]));
@@ -1714,6 +1753,31 @@ export async function renderJournalModule(workspace) {
         const subj = formatAppSubject(appMap.get(Number(s.application_id)));
         if (subj && !list.includes(subj)) list.push(subj);
       }
+    } else if (group?.elective_subject) {
+      const subj = formatAppSubject(group);
+      if (subj && !list.includes(subj)) list.push(subj);
+    }
+
+    for (const r of allAttendance) {
+      if (r.group_code === group?.group_code && r.subject_name && !list.includes(r.subject_name)) {
+        list.push(r.subject_name);
+      }
+    }
+    return list;
+  }
+
+  function getSubjectRequiredHours(group, subject) {
+    if (group?.study_plan_id) {
+      const found = allDisciplines.find(
+        d => Number(d.study_plan_id) === Number(group.study_plan_id) && d.subject_name === subject
+      );
+      if (found) {
+        const hrs = Number(found.auditory_hours ?? found.hours_count ?? 0);
+        if (hrs > 0) return hrs;
+      }
+    }
+    return 90;
+  }
     } else if (group?.elective_subject) {
       const subj = formatAppSubject(group);
       if (subj && !list.includes(subj)) list.push(subj);
@@ -1806,10 +1870,23 @@ export async function renderJournalModule(workspace) {
     const daysInMonth = new Date(year, month, 0).getDate();
     const defaultSingle = `${selectedMonth}-${String(Math.min(now.getDate(), daysInMonth)).padStart(2, '0')}`;
 
+    const planDisc = group?.study_plan_id
+      ? allDisciplines.find(d => Number(d.study_plan_id) === Number(group.study_plan_id) && d.subject_name === subject)
+      : null;
+    const sylCount = planDisc
+      ? allSyllabus.filter(r => Number(r.discipline_id) === Number(planDisc.id)).length
+      : 0;
+    const reqHours = getSubjectRequiredHours(group, subject);
+
     openModal({
       title: `Додати дати занять — ${group.group_code} (${subject})`,
       primaryBtnText: 'ДОДАТИ ДАТИ',
       bodyHtml: `
+        <div class="info-note">
+          ${sylCount > 0
+            ? `Заплановано за сіткою: <b>${sylCount} занять</b> (${reqHours} год.).`
+            : `Нормативний обсяг дисципліни: <b>${reqHours} год.</b> (сітка занять ще не сформована).`}
+        </div>
         <div class="card-section">
           <div class="card-section-title">Варіант 1. Одне заняття</div>
           <div class="card-section-body">
@@ -2264,10 +2341,23 @@ export async function renderJournalModule(workspace) {
         ? `<span style="color:#757575;font-size:10px;"> [${escapeHtml(s.status)}${s.status_date ? ` ${escapeHtml(formatDateUA(s.status_date))}` : ''}]</span>`
         : '';
 
+      const reqHours = getSubjectRequiredHours(currentGroup, selectedSubject);
+      const dynamicProgressPct = Math.min(100, Math.round((stSubj.attendedHours / Math.max(1, reqHours)) * 100));
+
       return `
         <tr class="${!isActive ? 'inactive' : ''} ${isSelected ? 'selected' : ''} ${stSubj.isRisk && isActive ? 'jrn-row-risk' : ''}">
           <td class="check-col">
             <input type="checkbox" class="jrn-row-chk" data-stu-id="${escapeHtml(s.id)}" ${isSelected ? 'checked' : ''}>
+          </td>
+          <td class="jrn-col-name">
+            <button type="button" class="person-link" data-person-id="${escapeHtml(s.person_id)}">${escapeHtml(personName(p))}</button>
+            ${inactiveTag}
+            ${renderTenDayBadge(s)}
+          </td>
+          ${cellsHtml}
+          <td class="jrn-col-sum">
+            <div><b>${stSubj.attendedHours} / ${reqHours} год.</b></div>
+            <div class="jrn-progress"><span style="width:${dynamicProgressPct}%;"></span></div>
           </td>
           <td class="jrn-col-name">
             <button type="button" class="person-link" data-person-id="${escapeHtml(s.person_id)}">${escapeHtml(personName(p))}</button>
