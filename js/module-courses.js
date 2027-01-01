@@ -1159,7 +1159,7 @@ export async function renderDisciplinesModule(workspace) {
       wide: true,
       bodyHtml: `
         <div class="inline-actions">
-          <button type="button" class="btn small" id="btn-syl-autogen">⚡ АВТОГЕНЕРАЦІЯ СІТКИ (${defaultLessons} ЗАНЯТЬ ПО 2 ГОД. = ${defaultLessons * 2} ГОД.)</button>
+          <button type="button" class="btn small" id="btn-syl-autogen">АВТОГЕНЕРАЦІЯ СІТКИ (${defaultLessons} ЗАНЯТЬ ПО 2 ГОД. = ${defaultLessons * 2} ГОД.)</button>
           <button type="button" class="btn small secondary" id="btn-syl-add">+ ДОДАТИ ЗАНЯТТЯ</button>
         </div>
         <div id="syl-table-wrap" style="max-height:380px;overflow:auto;"></div>
