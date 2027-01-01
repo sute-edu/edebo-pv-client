@@ -965,6 +965,645 @@ export async function renderAdmissionsModule(workspace, route) {
   await loadData();
   draw();
 }
+  const pageTitle = 'Контракти та оплата';
+  let apps = [];
+  let persons = [];
+  let privs = [];
+  let studyPlans = [];
+  let activeStep = 0;
+  let hideInactive = true;
+
+  async function loadData() {
+    const [aRes, pRes, prRes, spRes] = await Promise.all([
+      supabase.from('applications').select('*').order('id', { ascending: false }),
+      supabase.from('physical_persons').select('*').order('last_name'),
+      supabase.from('privileged_categories').select('*'),
+      supabase.from('study_plans').select('*').order('plan_name')
+    ]);
+    if (aRes.error) throw aRes.error;
+    apps = aRes.data || [];
+    persons = pRes.data || [];
+    privs = prRes.data || [];
+    studyPlans = spRes.data || [];
+  }
+
+  function hasConfirmedGrantPrivilege(personId, categoryCode) {
+    const code = Number(categoryCode);
+    if (code < 1 || code > 4) return false;
+    return privs.some(pr =>
+      Number(pr.person_id) === Number(personId) &&
+      Number(pr.category_code) === code &&
+      pr.is_confirmed === true
+    );
+  }
+
+  function getStudyPlan(app) {
+    return studyPlans.find(sp => Number(sp.id) === Number(app.study_plan_id)) || null;
+  }
+
+  function getDefaultMonthlyRate(app) {
+    const sp = getStudyPlan(app);
+    return Number(app.contract_monthly_rate || sp?.monthly_cost || 3000);
+  }
+
+  function getDurationMonths(app) {
+    const sp = getStudyPlan(app);
+    return Number(sp?.duration_months || 6);
+  }
+
+  function getTotalAmount(app) {
+    if (app.contract_total_amount) return Number(app.contract_total_amount);
+    return getDefaultMonthlyRate(app) * getDurationMonths(app);
+  }
+
+  function getPaymentMethodLabel(app) {
+    if (app.payment_method === 'diia_grant') return 'Сертифікат на грант («Дія»)';
+    if (app.payer_type === 'legal') return 'Кошти замовника (юрособи)';
+    if (app.payment_method || app.contract_number) return 'Власні кошти';
+    return '—';
+  }
+
+  /** 1. Сформувати / Редагувати договір про навчання */
+  function openContractFormModal(app) {
+    const p = persons.find(x => Number(x.id) === Number(app.person_id)) || {};
+    const sp = getStudyPlan(app);
+    const inOrder = app.status === 'До наказу';
+    const duration = getDurationMonths(app);
+    const defaultMonthly = getDefaultMonthlyRate(app);
+    const defaultTotal = app.contract_total_amount ? Number(app.contract_total_amount) : defaultMonthly * duration;
+    const defaultNumber = app.contract_number || `ПВ-2026/${String(app.id).padStart(4, '0')}`;
+    const defaultDate = app.contract_date || new Date().toISOString().slice(0, 10);
+    const payerType = app.payer_type || 'self';
+
+    const modal = openModal({
+      title: `Договір про навчання — Заява ID: ${app.id} (${personName(p)})`,
+      primaryBtnText: inOrder ? 'ЗАКРИТИ' : 'ЗБЕРЕГТИ ДОГОВІР',
+      wide: true,
+      bodyHtml: `
+        ${inOrder ? '<div class="warn-note">Заява вже включена до наказу № ' + escapeHtml(app.order_number || '') + '. Зміна фінансової суми та умов заблокована.</div>' : ''}
+        <div class="card-section">
+          <div class="card-section-title">1. Реквізити та вартість договору</div>
+          <div class="card-section-body form-grid-3">
+            <label class="field">Номер договору *<input name="contract_number" value="${escapeHtml(defaultNumber)}" ${inOrder ? 'disabled' : ''}></label>
+            <label class="field">Дата укладення *<input type="date" name="contract_date" value="${escapeHtml(defaultDate)}" ${inOrder ? 'disabled' : ''}></label>
+            <label class="field">Тривалість (міс.)<input value="${escapeHtml(duration)}" disabled></label>
+            <label class="field">Місячна ставка (грн) *<input type="number" step="0.01" name="contract_monthly_rate" value="${escapeHtml(defaultMonthly)}" ${inOrder ? 'disabled' : ''}></label>
+            <label class="field">Загальна вартість (грн) *<input type="number" step="0.01" name="contract_total_amount" value="${escapeHtml(defaultTotal)}" ${inOrder ? 'disabled' : ''}></label>
+            <label class="field">Освітня програма<input value="${escapeHtml(sp?.plan_name || '—')}" disabled></label>
+          </div>
+        </div>
+        <div class="card-section">
+          <div class="card-section-title">2. Замовник (платник)</div>
+          <div class="card-section-body">
+            <label class="field">Тип замовника *
+              <select name="payer_type" ${inOrder ? 'disabled' : ''}>
+                <option value="self" ${payerType === 'self' ? 'selected' : ''}>Сам вступник (дані з картки ФО)</option>
+                <option value="parent" ${payerType === 'parent' ? 'selected' : ''}>Законний представник (один із батьків)</option>
+                <option value="legal" ${payerType === 'legal' ? 'selected' : ''}>Юридична особа (підприємство / фонд)</option>
+              </select>
+            </label>
+            <div id="payer-self-info" class="info-note" style="display:${payerType === 'self' ? 'block' : 'none'};">
+              <b>ПІБ:</b> ${escapeHtml(personName(p))} &nbsp;|&nbsp; <b>РНОКПП:</b> ${escapeHtml(p.rnokpp || 'Відмова')} &nbsp;|&nbsp; <b>Паспорт:</b> ${escapeHtml(p.id_doc_series || '')} ${escapeHtml(p.id_doc_number || '—')} &nbsp;|&nbsp; <b>Тел.:</b> ${escapeHtml(p.phone || '—')}
+            </div>
+            <div id="payer-extra-fields" style="display:${payerType === 'self' ? 'none' : 'block'};">
+              <div class="form-grid">
+                <label class="field"><span id="lbl-payer-name">${payerType === 'legal' ? 'Найменування юридичної особи' : 'ПІБ законного представника'} *</span>
+                  <input name="payer_name" value="${escapeHtml(app.payer_name || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+                <label class="field"><span id="lbl-payer-rnokpp">${payerType === 'legal' ? 'Код ЄДРПОУ' : 'РНОКПП'} *</span>
+                  <input name="payer_rnokpp" value="${escapeHtml(app.payer_rnokpp || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+                <label class="field" id="wrap-payer-passport" style="display:${payerType === 'parent' ? 'block' : 'none'};">Паспортні дані (серія, №, ким і коли виданий)
+                  <input name="payer_passport" value="${escapeHtml(app.payer_passport || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+                <label class="field">Телефон *
+                  <input name="payer_phone" value="${escapeHtml(app.payer_phone || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+                <label class="field" id="wrap-payer-address">Місце проживання / місцезнаходження
+                  <input name="payer_address" value="${escapeHtml(app.payer_address || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+                <label class="field" id="wrap-payer-iban" style="display:${payerType === 'legal' ? 'block' : 'none'};">IBAN
+                  <input name="payer_iban" value="${escapeHtml(app.payer_iban || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+                <label class="field" id="wrap-payer-bank" style="display:${payerType === 'legal' ? 'block' : 'none'};">Банк
+                  <input name="payer_bank" value="${escapeHtml(app.payer_bank || '')}" ${inOrder ? 'disabled' : ''}>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+        <p class="error" id="contract-form-error"></p>
+      `,
+      async onPrimaryClick(m) {
+        if (inOrder) return true;
+        const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
+        const errEl = m.querySelector('#contract-form-error');
+        const contract_number = val('contract_number');
+        const contract_date = val('contract_date');
+        const contract_monthly_rate = Number(val('contract_monthly_rate'));
+        const contract_total_amount = Number(val('contract_total_amount'));
+        const payer_type = val('payer_type');
+
+        if (!contract_number || !contract_date || !contract_monthly_rate || !contract_total_amount) {
+          errEl.textContent = 'Заповніть номер, дату, місячну ставку та загальну вартість договору.';
+          return false;
+        }
+        if (payer_type !== 'self' && (!val('payer_name') || !val('payer_rnokpp'))) {
+          errEl.textContent = 'Заповніть найменування / ПІБ та РНОКПП / ЄДРПОУ замовника.';
+          return false;
+        }
+
+        const nextStatus = app.financial_clearance
+          ? app.contract_status
+          : 'Договір укладено (очікує оплату / грант)';
+
+        await updateRow('applications', app.id, {
+          contract_number,
+          contract_date,
+          contract_monthly_rate,
+          contract_total_amount,
+          payer_type,
+          payer_name: payer_type === 'self' ? personName(p) : val('payer_name'),
+          payer_rnokpp: payer_type === 'self' ? (p.rnokpp || 'Відмова') : val('payer_rnokpp'),
+          payer_passport: payer_type === 'parent' ? val('payer_passport') : null,
+          payer_address: val('payer_address') || null,
+          payer_phone: payer_type === 'self' ? (p.phone || null) : val('payer_phone'),
+          payer_iban: payer_type === 'legal' ? val('payer_iban') : null,
+          payer_bank: payer_type === 'legal' ? val('payer_bank') : null,
+          contract_status: nextStatus,
+          contract_terminated: false
+        });
+        await logAudit('contracts', 'SAVE_CONTRACT', app.id, `Збережено договір № ${contract_number} від ${contract_date} (${formatMoney(contract_total_amount)} грн, платник: ${payer_type})`);
+        await loadData();
+        draw();
+      }
+    });
+
+    if (!inOrder) {
+      const rateInp = modal.querySelector('[name="contract_monthly_rate"]');
+      const totalInp = modal.querySelector('[name="contract_total_amount"]');
+      rateInp.addEventListener('input', () => {
+        const r = Number(rateInp.value) || 0;
+        totalInp.value = (r * duration).toFixed(2);
+      });
+
+      const payerSel = modal.querySelector('[name="payer_type"]');
+      payerSel.addEventListener('change', () => {
+        const t = payerSel.value;
+        modal.querySelector('#payer-self-info').style.display = t === 'self' ? 'block' : 'none';
+        modal.querySelector('#payer-extra-fields').style.display = t === 'self' ? 'none' : 'block';
+        modal.querySelector('#wrap-payer-passport').style.display = t === 'parent' ? 'block' : 'none';
+        modal.querySelector('#wrap-payer-iban').style.display = t === 'legal' ? 'block' : 'none';
+        modal.querySelector('#wrap-payer-bank').style.display = t === 'legal' ? 'block' : 'none';
+        modal.querySelector('#lbl-payer-name').textContent = t === 'legal' ? 'Найменування юридичної особи *' : 'ПІБ законного представника *';
+        modal.querySelector('#lbl-payer-rnokpp').textContent = t === 'legal' ? 'Код ЄДРПОУ *' : 'РНОКПП *';
+      });
+    }
+  }
+
+  /** 2. Зареєструвати оплату (квитанцію) */
+  function openRegisterPaymentModal(app) {
+    if (!app.contract_number || app.contract_terminated) {
+      alert('Спершу необхідно сформувати діючий договір про навчання.');
+      return;
+    }
+    const total = getTotalAmount(app);
+    const defaultDate = app.receipt_date || new Date().toISOString().slice(0, 10);
+
+    openModal({
+      title: `Реєстрація оплати — Договір № ${app.contract_number}`,
+      primaryBtnText: 'ПІДТВЕРДИТИ ОПЛАТУ',
+      bodyHtml: `
+        <div class="info-note">Загальна вартість за договором: <b>${formatMoney(total)} грн</b></div>
+        <label class="field">Дата платежу *<input type="date" name="receipt_date" value="${escapeHtml(defaultDate)}"></label>
+        <label class="field">Номер платіжного доручення / квитанції *<input name="receipt_number" value="${escapeHtml(app.receipt_number || '')}" placeholder="Напр.: 0.0.1234567890.1"></label>
+        <label class="field">Сума оплати (грн) *<input type="number" step="0.01" name="paid_amount" value="${escapeHtml(app.paid_amount || total)}"></label>
+        <label class="field">Графік оплати
+          <select name="payment_schedule">
+            <option value="100% одноразово" ${app.payment_schedule === '100% одноразово' ? 'selected' : ''}>100% одноразово</option>
+            <option value="Помісячно" ${app.payment_schedule === 'Помісячно' ? 'selected' : ''}>Помісячно</option>
+          </select>
+        </label>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const receipt_date = m.querySelector('[name="receipt_date"]').value;
+        const receipt_number = m.querySelector('[name="receipt_number"]').value.trim();
+        const paid_amount = Number(m.querySelector('[name="paid_amount"]').value);
+        const payment_schedule = m.querySelector('[name="payment_schedule"]').value;
+        const errEl = m.querySelector('.error');
+
+        if (!receipt_date || !receipt_number || !paid_amount || paid_amount <= 0) {
+          errEl.textContent = 'Вкажіть дату платежу, номер квитанції та коректну суму оплати.';
+          return false;
+        }
+
+        await updateRow('applications', app.id, {
+          receipt_date,
+          receipt_number,
+          paid_amount,
+          payment_schedule,
+          payment_method: app.payer_type === 'legal' ? 'legal_transfer' : 'own_funds',
+          financial_clearance: true,
+          contract_status: 'Оплачено (допущено до наказу)'
+        });
+        await logAudit('contracts', 'REGISTER_PAYMENT', app.id, `Зареєстровано оплату за договором № ${app.contract_number}: ${formatMoney(paid_amount)} грн, квитанція № ${receipt_number}`);
+        await loadData();
+        draw();
+      }
+    });
+  }
+
+  /** 3. Прив’язати сертифікат на державний грант (Кат. 1–4) */
+  function openBindDiiaGrantModal(app) {
+    if (!app.contract_number || app.contract_terminated) {
+      alert('Спершу необхідно сформувати діючий договір про навчання.');
+      return;
+    }
+
+    if (app.study_form !== 'Денна') {
+      alert('Відповідно до п. 24 Постанови КМУ № 1628 державний грант на навчання надається виключно за денною формою підготовки!');
+      return;
+    }
+
+    const catCode = Number(app.category_code);
+    if (catCode < 1 || catCode > 4 || !hasConfirmedGrantPrivilege(app.person_id, catCode)) {
+      alert('Блокування: державний грант надається виключно особам категорій 1–4 із підтвердженою пільгою (is_confirmed = true) відповідно до пп. 1–4 п. 4 Постанови КМУ № 1628.');
+      return;
+    }
+
+    const duration = getDurationMonths(app);
+    const monthlyFee = getDefaultMonthlyRate(app);
+    const monthlyGrant = Math.min(3000, monthlyFee);
+    const totalGrant = monthlyGrant * duration;
+    const totalCost = getTotalAmount(app);
+    const diffTotal = Math.max(0, totalCost - totalGrant);
+
+    openModal({
+      title: `Прив'язка сертифіката на державний грант («Дія») — № ${app.contract_number}`,
+      primaryBtnText: 'ПІДТВЕРДИТИ ГРАНТ',
+      bodyHtml: `
+        <div class="info-note">
+          Категорія <b>${catCode}</b> підтверджена в картці ФО, форма навчання — <b>Денна</b>.<br>
+          Кошти державного гранту перераховуються МОН напряму на рахунок ДТЕУ (до 3 000 грн/міс.).
+        </div>
+        <table class="kv-table" style="margin-bottom:10px;">
+          <tr><th>Вартість за договором (${duration} міс.)</th><td>${formatMoney(totalCost)} грн (${formatMoney(monthlyFee)} грн/міс.)</td></tr>
+          <tr><th>Розрахунковий розмір гранту</th><td><b>${formatMoney(totalGrant)} грн</b> (${formatMoney(monthlyGrant)} грн/міс.)</td></tr>
+          <tr><th>Залишок доплати замовником</th><td>${diffTotal > 0 ? `<b style="color:#d32f2f;">${formatMoney(diffTotal)} грн</b>` : '<span class="badge-valid">0,00 грн (повне покриття грантом)</span>'}</td></tr>
+        </table>
+        <label class="field">Номер сертифіката з Порталу «Дія» *<input name="diia_cert_number" value="${escapeHtml(app.diia_cert_number || '')}" placeholder="DG-2026-XXXXXX"></label>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const diia_cert_number = m.querySelector('[name="diia_cert_number"]').value.trim();
+        if (!diia_cert_number) {
+          m.querySelector('.error').textContent = 'Введіть номер сертифіката з Порталу «Дія».';
+          return false;
+        }
+
+        await updateRow('applications', app.id, {
+          diia_cert_number,
+          grant_amount: totalGrant,
+          payment_method: 'diia_grant',
+          financial_clearance: true,
+          contract_status: 'Покрито державним грантом (Кат. 1–4)'
+        });
+        await logAudit('contracts', 'BIND_DIIA_GRANT', app.id, `Прив'язано грантовий сертифікат «Дія» № ${diia_cert_number} на суму ${formatMoney(totalGrant)} грн`);
+        await loadData();
+        draw();
+      }
+    });
+  }
+
+  /** 4. Друк офіційного Договору про надання освітньої послуги (Постанова КМУ № 1628) */
+  function printContractDocument(app) {
+    if (!app.contract_number) {
+      alert('Спершу сформуйте договір про навчання.');
+      return;
+    }
+    const p = persons.find(x => Number(x.id) === Number(app.person_id)) || {};
+    const sp = getStudyPlan(app);
+    const duration = getDurationMonths(app);
+    const monthlyRate = getDefaultMonthlyRate(app);
+    const totalAmount = getTotalAmount(app);
+    const isDay = String(app.study_form || '').toLowerCase().includes('ден');
+    const isRemote = String(app.study_form || '').toLowerCase().includes('дистанц');
+    const electiveStr = app.elective_subject === 'Іноземна мова' && app.elective_lang_detail
+      ? `${app.elective_subject} (${app.elective_lang_detail})`
+      : (app.elective_subject || '—');
+    const hasThirdParty = app.payer_type && app.payer_type !== 'self';
+    const contractDateFormatted = formatDateUA(app.contract_date || new Date().toISOString());
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Договір № ${escapeHtml(app.contract_number)}</title>
+  <style>
+    @page { size: A4; margin: 15mm 15mm 18mm 20mm; }
+    body { font-family: "Times New Roman", Times, serif; font-size: 11pt; line-height: 1.3; color: #000; margin: 0; padding: 0; background: #fff; }
+    .page { width: 210mm; min-height: 297mm; margin: 0 auto; padding: 15mm 15mm 18mm 20mm; box-sizing: border-box; position: relative; }
+    @media print { .page { width: auto; min-height: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .top-right { text-align: right; font-size: 9.5pt; margin-bottom: 10px; line-height: 1.25; }
+    .title { text-align: center; font-weight: bold; font-size: 12pt; margin: 10px 0 6px 0; }
+    .date-city { display: flex; justify-content: space-between; margin-bottom: 12px; }
+    p { margin: 4px 0; text-align: justify; text-indent: 10mm; }
+    p.no-indent { text-indent: 0; }
+    .section-title { text-align: center; font-weight: bold; font-size: 11pt; margin: 12px 0 6px 0; text-indent: 0; }
+    .val { font-weight: bold; text-decoration: underline; }
+    .hint { display: block; text-align: center; font-size: 8.5pt; color: #222; margin-top: 1px; margin-bottom: 4px; text-indent: 0; }
+    .hint-inline { font-size: 8.5pt; color: #222; }
+    table.requisites { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 10pt; }
+    table.requisites td { vertical-align: top; padding: 4px 6px; width: 50%; border: 1px solid #000; }
+    table.signs { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 10.5pt; }
+    table.signs td { vertical-align: top; padding: 6px 10px 0 0; width: 50%; }
+    .notes { font-size: 8.5pt; margin-top: 14px; border-top: 1px solid #000; padding-top: 5px; line-height: 1.25; }
+    .notes p { text-indent: 0; margin: 2px 0; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="top-right">
+      Форма адаптована відповідно до Постанови КМУ<br>
+      від 10.12.2025 № 1628 (у редакції Постанови КМУ від 20.05.2026 № 635)<br>
+      Додаток до Правил прийому / Положення про підготовче відділення
+    </div>
+
+    <div class="title">
+      ДОГОВІР № <span class="val">${escapeHtml(app.contract_number)}</span><br>
+      про підготовку слухача підготовчого відділення<br>
+      «Відкритий шлях до вищої освіти» у закладі вищої освіти
+    </div>
+
+    <div class="date-city">
+      <div><b>м. Київ</b></div>
+      <div><b>${escapeHtml(contractDateFormatted)}</b></div>
+    </div>
+
+    <p class="no-indent">
+      <span class="val">Державний торговельно-економічний університет</span>,
+      неприбутковий заклад державної форми власності
+      в особі <span class="val">ректора Мазаракі Анатолія Антоновича</span>,
+      що діє на підставі <span class="val">Статуту</span>
+      (далі — <strong>Заклад</strong>), з однієї сторони,
+    </p>
+
+    <p class="no-indent">
+      та вступник <span class="val">${escapeHtml(personName(p))}</span>
+      (далі — <strong>Вступник</strong>)
+      ${hasThirdParty ? `та замовник / законний представник <span class="val">${escapeHtml(app.payer_name || '—')}</span>` : ''}
+      з іншої сторони (разом — <strong>Сторони</strong>), уклали цей договір про нижченаведене.
+    </p>
+
+    <div class="section-title">1. Загальні питання</div>
+    <p>1.1. Предметом договору є надання освітньої послуги з підготовки Вступника на підготовчому відділенні «Відкритий шлях до вищої освіти» Закладу відповідно до Порядку реалізації експериментального проекту підготовки слухачів підготовчого відділення «Відкритий шлях до вищої освіти» у закладах вищої освіти, затвердженого постановою Кабінету Міністрів України від 10 грудня 2025 р. № 1628 (із змінами, внесеними постановою Кабінету Міністрів України від 20 травня 2026 р. № 635) (далі — Порядок).</p>
+    <p>1.2. Заклад бере на себе зобов’язання:</p>
+    <p>1.2.1. Зарахувати Вступника слухачем підготовчого відділення після розгляду приймальною комісією поданої заяви, перевірки відповідності вимогам участі в експериментальному проекті та виконання умов укладення цього договору.</p>
+    <p>1.2.2. Здійснити підготовку Вступника за ${isDay ? '☑' : '☐'} денною / ${isRemote ? '☑' : '☐'} дистанційною формою підготовки за освітньою програмою <span class="val">${escapeHtml(sp?.plan_name || '—')}</span>, тривалістю <span class="val">${escapeHtml(duration)}</span> місяців, з обсягом кожного обов’язкового навчального предмета не менше ніж 90 годин безпосередньої участі слухачів в освітньому процесі та навчальним предметом на вибір: <span class="val">${escapeHtml(electiveStr)}</span>.</p>
+    <p>1.3. Після зарахування до Закладу на підставі наказу керівника Вступник набуває статусу слухача підготовчого відділення (далі — <strong>Слухач</strong>).</p>
+    <p>1.4. Слухачі підготовчого відділення, які повністю виконали навчальний план та успішно склали випускні екзамени, отримують <strong>свідоцтво про навчання на підготовчому відділенні в електронній формі</strong>.</p>
+    <p>1.5. Випускники підготовчого відділення в рік отримання свідоцтва у разі вступу на навчання для здобуття вищої освіти до Закладу на спеціальності, яким надається особлива підтримка, отримують <strong>15 додаткових балів</strong> до конкурсного бала за особливі успіхи у навчанні.</p>
+
+    <div class="section-title">2. Обов’язки та права сторін</div>
+    <p>2.1. Заклад зобов’язаний здійснювати підготовку Слухача на рівні вимог освітньої програми, забезпечити поселення Слухачів денної форми у гуртожиток (за потреби) та своєчасно вносити дані до ЄДЕБО.</p>
+    <p>2.2. Заклад має право:</p>
+    <p>2.2.3. Не допустити Слухача до занять або випускних екзаменів у разі наявності заборгованості з оплати за навчання.</p>
+    <p>2.2.4. Розірвати цей договір в односторонньому порядку та відрахувати Слухача у разі непочатку навчання без поважних причин протягом <strong>10 календарних днів</strong> від дати його початку або за наявності заборгованості з оплати освітньої послуги.</p>
+    <p>2.3. Слухач зобов’язаний дотримуватися вимог законодавства, правил внутрішнього розпорядку, Кодексу академічної доброчесності та своєчасно складати випускні екзамени.</p>
+    <p>2.4. Слухач категорій 1–4 на денній формі за кошти фізичних осіб має право на отримання державного гранта на навчання (через Портал «Дія»), компенсації проживання у гуртожитку та споживчої допомоги відповідно до Порядку.</p>
+
+    <div class="section-title">3. Фінансування навчання та порядок оплати</div>
+    <p>3.1. Фінансування навчання на підготовчому відділенні здійснюється:<br>
+      ☐ за рахунок коштів державного бюджету;<br>
+      ☑ за рахунок коштів фізичних та/або юридичних осіб (у тому числі з можливістю покриття за рахунок державного гранта «Відкритий шлях до вищої освіти»).</p>
+    <p>3.2. Вартість навчання за один місяць становить <span class="val">${escapeHtml(formatMoney(monthlyRate))}</span> грн. Загальна вартість навчання за весь період (<span class="val">${escapeHtml(duration)}</span> міс.) становить <span class="val">${escapeHtml(formatMoney(totalAmount))}</span> грн.</p>
+    <p>3.3. У разі надання Слухачеві державного гранта на навчання відповідно до пунктів 24–27 Порядку його розмір визначається як добуток тривалості навчання (у місяцях) та вартості одного місяця навчання, але не більше <strong>3 000 (трьох тисяч) гривень на місяць</strong>. ${app.diia_cert_number ? `Прив’язаний сертифікат «Дія»: <b>${escapeHtml(app.diia_cert_number)}</b> (сума гранту: ${escapeHtml(formatMoney(app.grant_amount || 0))} грн).` : ''}</p>
+    <p>3.4. Оплата різниці між фактичною вартістю навчання та розміром державного гранта (або повної вартості у разі неотримання гранта) здійснюється на рахунок Закладу.</p>
+    <p>3.5. Призначення платежу має містити ПІБ Слухача, номер договору та формулювання: <b>«За навчання на підготовчому відділенні “Відкритий шлях до вищої освіти”»</b>.</p>
+
+    <div class="section-title">4. Відповідальність сторін</div>
+    <p>4.1. У разі невиконання чи неналежного виконання зобов’язань за цим договором Сторони несуть відповідальність відповідно до законодавства України.</p>
+    <p>4.2. У разі відрахування Слухача, який отримував державний грант на навчання, його надання припиняється, а залишок невикористаних коштів гранта повертається Закладом до державного бюджету.</p>
+
+    <div class="section-title">5. Строк дії договору, порядок внесення змін та інші умови</div>
+    <p>5.1. Договір набирає чинності з моменту його підписання Сторонами (або акцептування з накладенням КЕП) і діє до повного виконання зобов’язань.</p>
+    <p>5.2. Договір складений українською мовою у двох примірниках, що мають однакову юридичну силу.</p>
+    <p>5.3. Сторони надають згоду на обробку персональних даних (зокрема в ЄДЕБО, МОН та через Портал «Дія») відповідно до Закону України «Про захист персональних даних».</p>
+
+    <div class="section-title">6. Реквізити та підписи сторін</div>
+    <table class="requisites">
+      <tr>
+        <td>
+          <strong>6.1. Заклад:</strong><br>
+          Державний торговельно-економічний університет<br>
+          Місцезнаходження: 02156, м. Київ, вул. Кіото, 19<br>
+          Код ЄДРПОУ: 44470624<br>
+          Ректор: Мазаракі Анатолій Антонович
+        </td>
+        <td>
+          <strong>6.2. Вступник (Слухач):</strong><br>
+          ПІБ: ${escapeHtml(personName(p))}<br>
+          Паспорт: ${escapeHtml(p.id_doc_type || 'Паспорт')} ${escapeHtml(p.id_doc_series || '')} ${escapeHtml(p.id_doc_number || '—')}<br>
+          РНОКПП: ${escapeHtml(p.rnokpp_refusal ? 'відмова' : (p.rnokpp || '—'))}<br>
+          Тел.: ${escapeHtml(p.phone || '—')}
+          ${hasThirdParty ? `<br><br><strong>6.3. ${app.payer_type === 'legal' ? 'Замовник (юрособа)' : 'Законний представник'}:</strong><br>
+          ${escapeHtml(app.payer_name || '—')}<br>
+          ${app.payer_type === 'legal' ? 'ЄДРПОУ' : 'РНОКПП'}: ${escapeHtml(app.payer_rnokpp || '—')}<br>
+          ${app.payer_type === 'legal' ? `IBAN: ${escapeHtml(app.payer_iban || '—')}<br>Банк: ${escapeHtml(app.payer_bank || '—')}` : `Паспорт: ${escapeHtml(app.payer_passport || '—')}`}<br>
+          Тел.: ${escapeHtml(app.payer_phone || '—')}` : ''}
+        </td>
+      </tr>
+    </table>
+
+    <table class="signs">
+      <tr>
+        <td><strong>Заклад</strong><br><br>______________ / А. А. Мазаракі /<br><span class="hint-inline">М.П.</span></td>
+        <td><strong>Вступник (Слухач)</strong><br><br>______________ / ${escapeHtml(personName(p))} /
+          ${hasThirdParty ? `<br><br><strong>Замовник / Представник</strong><br><br>______________ / ${escapeHtml(app.payer_name || '')} /` : ''}
+        </td>
+      </tr>
+    </table>
+    <div class="notes">
+      <p>* Сформовано в ІАС «Підготовче відділення — Відкритий шлях до вищої освіти» (ДТЕУ).</p>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow(
+      `Договір № ${app.contract_number}`,
+      html,
+      `Договір_${app.contract_number}_${p.last_name || 'вступник'}`
+    );
+  }
+
+  /** 5. Масовий фінансовий допуск до наказу */
+  function openBatchClearanceModal(selected) {
+    const withContract = selected.filter(a => Boolean(a.contract_number) && !a.contract_terminated);
+    if (withContract.length === 0) {
+      alert('Серед обраних заяв немає записів з укладеним діючим договором.');
+      return;
+    }
+
+    openModal({
+      title: `Масовий фінансовий допуск до наказу (${withContract.length} договорів)`,
+      primaryBtnText: 'ДОПУСТИТИ ДО НАКАЗУ',
+      bodyHtml: `
+        <div class="info-note">Буде підтверджено надходження коштів за зведеною банківською випискою для <b>${withContract.length}</b> договорів.</div>
+        <label class="field">Номер зведеної банківської виписки *<input name="statement_number" placeholder="Виписка № 45/БВ"></label>
+        <label class="field">Дата виписки *<input type="date" name="statement_date" value="${new Date().toISOString().slice(0, 10)}"></label>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const statement_number = m.querySelector('[name="statement_number"]').value.trim();
+        const statement_date = m.querySelector('[name="statement_date"]').value;
+        if (!statement_number || !statement_date) {
+          m.querySelector('.error').textContent = 'Вкажіть номер та дату зведеної банківської виписки.';
+          return false;
+        }
+
+        for (const a of withContract) {
+          await updateRow('applications', a.id, {
+            financial_clearance: true,
+            receipt_number: a.receipt_number || statement_number,
+            receipt_date: a.receipt_date || statement_date,
+            paid_amount: a.paid_amount || getTotalAmount(a),
+            contract_status: 'Оплачено (допущено до наказу)'
+          });
+          await logAudit('contracts', 'BATCH_FINANCIAL_CLEARANCE', a.id, `Масовий допуск за випискою № ${statement_number} від ${statement_date}`);
+        }
+        await loadData();
+        draw();
+      }
+    });
+  }
+
+  /** 6. Розірвати / Анулювати договір */
+  function openTerminateContractModal(app) {
+    if (app.status === 'До наказу') {
+      alert('Розірвання договору заблоковано: заява вже включена до наказу № ' + (app.order_number || '') + '. Спершу вилучіть заяву з наказу.');
+      return;
+    }
+    if (app.contract_terminated) {
+      alert('Цей договір уже розірвано / анульовано.');
+      return;
+    }
+
+    openModal({
+      title: `Розірвати / Анулювати договір — № ${app.contract_number || app.id}`,
+      primaryBtnText: 'РОЗІРВАТИ ДОГОВІР',
+      bodyHtml: `
+        <div class="warn-note">Увага! Договір буде переведено у недіючий статус, а фінансовий допуск до наказу — скасовано.</div>
+        <label class="field">Підстава розірвання *
+          <select name="reason_preset">
+            <option value="За згодою сторін">За згодою сторін</option>
+            <option value="Несплата за навчання">Несплата за навчання</option>
+            <option value="Відмова вступника">Відмова вступника</option>
+            <option value="Інше">Інше</option>
+          </select>
+        </label>
+        <label class="field">Уточнення (за потреби)<input name="reason_note" placeholder="Номер заяви про розірвання тощо"></label>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const preset = m.querySelector('[name="reason_preset"]').value;
+        const note = m.querySelector('[name="reason_note"]').value.trim();
+        const contract_terminated_reason = note ? `${preset} (${note})` : preset;
+
+        await updateRow('applications', app.id, {
+          contract_terminated: true,
+          financial_clearance: false,
+          contract_terminated_reason,
+          contract_status: 'Договір розірвано / Анульовано'
+        });
+        await logAudit('contracts', 'TERMINATE_CONTRACT', app.id, `Розірвано договір № ${app.contract_number || app.id}. Підстава: ${contract_terminated_reason}`);
+        await loadData();
+        draw();
+      }
+    });
+  }
+
+  function matchStep(a, stepIndex) {
+    if (stepIndex === 0) return !a.contract_terminated;
+    if (stepIndex === 1) return !a.contract_number && !a.contract_terminated;
+    if (stepIndex === 2) return Boolean(a.contract_number) && !a.financial_clearance && !a.contract_terminated;
+    if (stepIndex === 3) return a.payment_method === 'diia_grant' && a.financial_clearance === true && !a.contract_terminated;
+    if (stepIndex === 4) return a.financial_clearance === true && !a.contract_terminated;
+    if (stepIndex === 5) return a.contract_terminated === true;
+    return true;
+  }
+
+  function draw() {
+    const pMap = new Map(persons.map(p => [p.id, p]));
+    const spMap = new Map(studyPlans.map(sp => [sp.id, sp.plan_name]));
+
+    const pool = apps.filter(a => {
+      if (hideInactive && a.status === 'Відмова') return false;
+      if (route === 'contracts' && !a.funding_source?.includes('фізичних')) return false;
+      return true;
+    });
+
+    const steps = APP_STATUSES.map((label, i) => ({
+      label,
+      count: i === 0 ? pool.length : pool.filter(a => a.status === label).length
+    }));
+
+    const rows = pool.filter(a => activeStep === 0 || a.status === APP_STATUSES[activeStep]);
+
+    const setStatus = async (selected, status) => {
+      for (const a of selected) await updateRow('applications', a.id, { status });
+      await loadData();
+      draw();
+    };
+
+    const titleEl = document.createElement('h2');
+    titleEl.className = 'page-title';
+    titleEl.textContent = pageTitle;
+
+    const stepper = renderStepper(steps, activeStep, i => { activeStep = i; draw(); });
+
+    const table = renderEdeboTable({
+      title: pageTitle,
+      columns: [
+        { key: 'id', label: 'ID' },
+        { key: 'originals_submitted', label: 'ОД', render: r => statusBadge(r.originals_submitted === true) },
+        { key: 'skz', label: 'СКЗ', render: r => statusBadge(hasStudentCard(r)) },
+        { key: 'person_id', label: 'ПІБ вступника', render: r => {
+          const p = pMap.get(r.person_id);
+          return `<button type="button" class="person-link" data-person-id="${escapeHtml(r.person_id)}">${escapeHtml(personName(p))}</button>`;
+        }},
+        { key: 'category_code', label: 'Кат.' },
+        { key: 'study_plan_id', label: 'Освітня програма', render: r => escapeHtml(spMap.get(r.study_plan_id) || '—') },
+        { key: 'study_form', label: 'Форма' },
+        { key: 'funding_source', label: 'Фінанс.' },
+        { key: 'enrollment_wave', label: 'Хвиля' },
+        { key: 'status', label: 'Статус', render: r =>
+          `${statusBadge(r.status !== 'Відмова')}${escapeHtml(r.status)}` }
+      ],
+      rows,
+      hideInactive,
+      onToggleInactive: v => { hideInactive = v; draw(); },
+      actions: [
+        { label: 'Створити заяву', onClick: () => openApplicationModal() },
+        { label: 'Редагувати заяву', min: 1, max: 1, onClick: ([r]) => openApplicationModal(r) },
+        { label: 'Перевести у «Допущено»', min: 1, onClick: sel => setStatus(sel, 'Допущено') },
+        { label: 'Перевести у «Рекомендовано»', min: 1, onClick: sel => setStatus(sel, 'Рекомендовано') },
+        { label: 'Подано оригінали документів', min: 1, onClick: sel => openOriginalsSubmittedModal(sel) },
+        { label: 'Анулювати останній статус', min: 1, max: 1, onClick: ([r]) => openRollbackStatusModal(r) },
+        { label: 'Відмова', min: 1, onClick: sel => setStatus(sel, 'Відмова') },
+        { label: 'Згенерувати електронну заяву вступника', min: 1, max: 1, onClick: ([r]) => generateApplicationPrintForm(r) },
+        { label: 'Сформувати журнал реєстрації вступників (Форма № Н-2.01)', min: 0, onClick: sel => generateRegistrationJournal(sel.length ? sel : rows) }
+      ]
+    });
+
+    workspace.replaceChildren(titleEl, stepper, table);
+    bindPersonLinks(workspace, { onRefresh: async () => { await loadData(); draw(); } });
+  }
+
+  await loadData();
+  draw();
+}
 
 /**
  * Повноцінний модуль «Контракти та оплата» (#contracts)
