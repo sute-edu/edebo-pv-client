@@ -907,15 +907,565 @@ export async function renderStudyPlansModule(workspace) {
   draw();
 }
 
+const DISC_STEPS = [
+  'Усі дисципліни',
+  'Обов’язкові предмети (НМТ)',
+  'Вибіркові предмети (НМТ)',
+  'Супровідні компоненти'
+];
+
+const MOODLE_STATUSES = ['Не створено', 'Наповнюється', 'Атестовано'];
+
+function getDisciplineComponentKind(row) {
+  if (row.component_kind) return row.component_kind;
+  if (BASE_SUBJECTS.includes(row.subject_name) || row.is_required === true) {
+    return 'Обов’язковий предмет (НМТ)';
+  }
+  return 'Вибірковий предмет (НМТ)';
+}
+
+function getDisciplineAuditoryHours(row) {
+  if (row.auditory_hours !== undefined && row.auditory_hours !== null) {
+    return Number(row.auditory_hours) || 0;
+  }
+  const lec = Number(row.lecture_hours || 0);
+  const prac = Number(row.practice_hours || 0);
+  if (lec > 0 || prac > 0) return lec + prac;
+  return Number(row.hours_count || 0);
+}
+
 /**
- * Базовий експорт для маршруту #disciplines (буде деталізовано наступним кроком).
+ * Підмодуль 2. «Навчальні дисципліни (90+ год)» (#disciplines)
+ * Реєстр дисциплін та компонентів із інтеграцією ЄДЕБО ↔ Moodle і конструктором тематичного плану.
  */
 export async function renderDisciplinesModule(workspace) {
-  const discs = await safeFetchTable('disciplines', 'id', true);
-  workspace.innerHTML = `
-    <h2 class="page-title">Навчальні дисципліни (90+ год)</h2>
-    <div class="info-note" style="margin:6px 0;">
-      У реєстрі дисциплін: <b>${discs.length}</b> записів. Повний модуль керування дисциплінами буде підключено наступним кроком.
-    </div>
-  `;
+  const pageTitle = 'Навчальні дисципліни (90+ год)';
+
+  let plans = [];
+  let disciplines = [];
+  let syllabusRows = [];
+
+  let activeStep = 0;
+  let selectedPlanId = 'ALL';
+  let searchQuery = '';
+  let hideInactive = false;
+  let statusNotice = '';
+
+  async function loadData() {
+    const [spRes, dRes, sylData] = await Promise.all([
+      supabase.from('study_plans').select('*').order('id', { ascending: false }),
+      supabase.from('disciplines').select('*').order('id', { ascending: false }),
+      safeFetchTable('discipline_syllabus', 'lesson_number', true)
+    ]);
+    if (spRes.error) throw spRes.error;
+    if (dRes.error) throw dRes.error;
+    plans = spRes.data || [];
+    disciplines = dRes.data || [];
+    syllabusRows = sylData;
+  }
+
+  function openDisciplineFormModal(existing = null) {
+    const planOptions = plans.map(p =>
+      `<option value="${escapeHtml(p.id)}" ${Number(existing?.study_plan_id) === Number(p.id) ? 'selected' : ''}>${escapeHtml(p.plan_name)} (${escapeHtml(p.duration_months || 6)} міс.)</option>`
+    ).join('');
+
+    const kind = existing ? getDisciplineComponentKind(existing) : 'Обов’язковий предмет (НМТ)';
+    const lecDefault = existing?.lecture_hours ?? Math.round((Number(existing?.hours_count || 90)) / 3);
+    const pracDefault = existing?.practice_hours ?? Math.max(0, (Number(existing?.hours_count || 90)) - lecDefault);
+    const selfHoursDefault = existing?.self_study_hours ?? 30;
+    const moodleStatusDefault = existing?.moodle_status || 'Не створено';
+    const controlTypeDefault = existing?.control_type || 'Підсумковий екзамен (100–200 балів)';
+    const currentWeight = Number(existing?.current_weight ?? 60);
+    const examWeight = Number(existing?.exam_weight ?? (100 - currentWeight));
+
+    const modal = openModal({
+      title: existing ? `Редагувати дисципліну (ID: ${existing.id})` : 'Додати навчальну дисципліну / компонент',
+      primaryBtnText: 'ЗБЕРЕГТИ',
+      wide: true,
+      bodyHtml: `
+        <div class="card-section">
+          <div class="card-section-title">Нормативний блок (ЄДЕБО)</div>
+          <div class="card-section-body form-grid">
+            <label class="field">Освітня програма *
+              <select name="study_plan_id">${planOptions || '<option value="">— ОП відсутні —</option>'}</select>
+            </label>
+            <label class="field">Код дисципліни *
+              <input name="discipline_code" value="${escapeHtml(existing?.discipline_code || '')}" placeholder="ПВ-01">
+            </label>
+            <label class="field">Назва дисципліни *
+              <input name="subject_name" value="${escapeHtml(existing?.subject_name || '')}" placeholder="Українська мова">
+            </label>
+            <label class="field">Деталізація мови / примітка
+              <input name="elective_lang_detail" value="${escapeHtml(existing?.elective_lang_detail || '')}" placeholder="Напр.: Англійська">
+            </label>
+            <label class="field">Тип компонента *
+              <select name="component_kind">
+                <option value="Обов’язковий предмет (НМТ)" ${kind === 'Обов’язковий предмет (НМТ)' ? 'selected' : ''}>Обов’язковий предмет (НМТ)</option>
+                <option value="Вибірковий предмет (НМТ)" ${kind === 'Вибірковий предмет (НМТ)' ? 'selected' : ''}>Вибірковий предмет (НМТ)</option>
+                <option value="Обов’язковий компонент" ${kind === 'Обов’язковий компонент' ? 'selected' : ''}>Обов’язковий компонент</option>
+              </select>
+            </label>
+            <label class="field">Форма підсумкового контролю
+              <select name="control_type">
+                <option value="Підсумковий екзамен (100–200 балів)" ${controlTypeDefault === 'Підсумковий екзамен (100–200 балів)' ? 'selected' : ''}>Підсумковий екзамен (100–200 балів)</option>
+                <option value="Залік (зараховано / не зараховано)" ${controlTypeDefault === 'Залік (зараховано / не зараховано)' ? 'selected' : ''}>Залік (зараховано / не зараховано)</option>
+              </select>
+            </label>
+            <label class="field">Лекційні години *
+              <input type="number" min="0" step="1" name="lecture_hours" value="${lecDefault}">
+            </label>
+            <label class="field">Практичні / семінарські години *
+              <input type="number" min="0" step="1" name="practice_hours" value="${pracDefault}">
+            </label>
+            <label class="field">Усього аудиторних годин (авто)
+              <input type="number" name="auditory_hours" value="${lecDefault + pracDefault}" readonly>
+            </label>
+            <label class="field">Самостійна робота в Moodle (год.)
+              <input type="number" min="0" step="1" name="self_study_hours" value="${selfHoursDefault}">
+            </label>
+            <label class="field">Кафедра *
+              <input name="department_name" value="${escapeHtml(existing?.department_name || existing?.teacher_dept || '')}" placeholder="Кафедра української та іноземних мов">
+            </label>
+            <label class="field">Відповідальний викладач *
+              <input name="teacher_name" value="${escapeHtml(existing?.teacher_name || '')}" placeholder="ПІБ викладача">
+            </label>
+          </div>
+        </div>
+        <div class="card-section">
+          <div class="card-section-title">LMS-блок (Moodle)</div>
+          <div class="card-section-body form-grid">
+            <label class="field">ID курсу в Moodle
+              <input name="moodle_course_code" value="${escapeHtml(existing?.moodle_course_code || '')}" placeholder="MDL-PV-01-2027">
+            </label>
+            <label class="field">URL робочого простору
+              <input name="moodle_course_url" value="${escapeHtml(existing?.moodle_course_url || '')}" placeholder="https://moodle.knute.edu.ua/course/view.php?id=...">
+            </label>
+            <label class="field">Статус наповнення ЕНК
+              <select name="moodle_status">
+                ${MOODLE_STATUSES.map(st => `<option value="${st}" ${moodleStatusDefault === st ? 'selected' : ''}>${st}</option>`).join('')}
+              </select>
+            </label>
+            <div class="form-grid" style="gap:0 8px;">
+              <label class="field">Поточний контроль, %
+                <input type="number" min="0" max="100" name="current_weight" value="${currentWeight}">
+              </label>
+              <label class="field">Підсумковий тест, %
+                <input type="number" min="0" max="100" name="exam_weight" value="${examWeight}">
+              </label>
+            </div>
+          </div>
+        </div>
+        <p class="error" id="disc-form-error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const val = name => m.querySelector(`[name="${name}"]`)?.value.trim() || '';
+        const errEl = m.querySelector('#disc-form-error');
+
+        const study_plan_id = Number(val('study_plan_id')) || null;
+        const discipline_code = val('discipline_code');
+        const subject_name = val('subject_name');
+        const elective_lang_detail = val('elective_lang_detail') || null;
+        const component_kind = val('component_kind');
+        const control_type = val('control_type');
+        const lecture_hours = Number(val('lecture_hours')) || 0;
+        const practice_hours = Number(val('practice_hours')) || 0;
+        const auditory_hours = lecture_hours + practice_hours;
+        const self_study_hours = Number(val('self_study_hours')) || 0;
+        const department_name = val('department_name');
+        const teacher_name = val('teacher_name');
+        const moodle_course_code = val('moodle_course_code') || null;
+        const moodle_course_url = val('moodle_course_url') || null;
+        const moodle_status = val('moodle_status');
+        const current_weight = Number(val('current_weight')) || 0;
+        const exam_weight = Number(val('exam_weight')) || 0;
+
+        if (!study_plan_id || !discipline_code || !subject_name || !department_name || !teacher_name) {
+          errEl.textContent = 'Заповніть обов’язкові поля: ОП, Код, Назва, Кафедра, Викладач.';
+          return false;
+        }
+        if (component_kind.includes('предмет (НМТ)') && auditory_hours < MIN_HOURS_PER_SUBJECT) {
+          errEl.textContent = `Для предметів НМТ сума аудиторних годин має бути ≥ ${MIN_HOURS_PER_SUBJECT} год. (зараз: ${auditory_hours} год.).`;
+          return false;
+        }
+        if (current_weight + exam_weight !== 100) {
+          errEl.textContent = 'Сума вагових коефіцієнтів (Поточний контроль + Підсумковий тест) має дорівнювати 100%.';
+          return false;
+        }
+
+        const payload = {
+          study_plan_id,
+          discipline_code,
+          subject_name,
+          elective_lang_detail,
+          component_kind,
+          is_required: component_kind === 'Обов’язковий предмет (НМТ)',
+          lecture_hours,
+          practice_hours,
+          auditory_hours,
+          hours_count: auditory_hours,
+          self_study_hours,
+          department_name,
+          teacher_dept: department_name,
+          teacher_name,
+          control_type,
+          moodle_course_code,
+          moodle_course_url,
+          moodle_status,
+          current_weight,
+          exam_weight
+        };
+
+        if (existing) {
+          await updateRow('disciplines', existing.id, payload);
+          await logAudit('UPDATE_DISCIPLINE', existing.id, `Оновлено дисципліну ${discipline_code} — ${subject_name}`);
+        } else {
+          const created = await insertRow('disciplines', payload);
+          await logAudit('CREATE_DISCIPLINE', created.id, `Створено дисципліну ${discipline_code} — ${subject_name}`);
+        }
+
+        statusNotice = `Збережено дисципліну «${subject_name}» (${auditory_hours} год.).`;
+        await loadData();
+        draw();
+      }
+    });
+
+    const lecInp = modal.querySelector('[name="lecture_hours"]');
+    const pracInp = modal.querySelector('[name="practice_hours"]');
+    const audInp = modal.querySelector('[name="auditory_hours"]');
+    const recalcAud = () => {
+      audInp.value = String((Number(lecInp.value) || 0) + (Number(pracInp.value) || 0));
+    };
+    lecInp.addEventListener('input', recalcAud);
+    pracInp.addEventListener('input', recalcAud);
+  }
+
+  function openSyllabusModal(disc) {
+    const audHours = getDisciplineAuditoryHours(disc);
+    const defaultLessons = Math.max(1, Math.round(audHours / 2));
+    let items = syllabusRows
+      .filter(r => Number(r.discipline_id) === Number(disc.id))
+      .sort((a, b) => Number(a.lesson_number) - Number(b.lesson_number))
+      .map(r => ({
+        lesson_number: Number(r.lesson_number),
+        module_name: r.module_name || 'Модуль 1',
+        topic_title: r.topic_title || '',
+        hours: Number(r.hours || 2),
+        moodle_activity: r.moodle_activity || 'Лекція-презентація'
+      }));
+
+    const modal = openModal({
+      title: `Конструктор тематичного плану — ${disc.subject_name} (${audHours} ауд. год.)`,
+      primaryBtnText: 'ЗБЕРЕГТИ СІТКУ В БД',
+      wide: true,
+      bodyHtml: `
+        <div class="inline-actions">
+          <button type="button" class="btn small" id="btn-syl-autogen">⚡ АВТОГЕНЕРАЦІЯ СІТКИ (${defaultLessons} ЗАНЯТЬ ПО 2 ГОД. = ${defaultLessons * 2} ГОД.)</button>
+          <button type="button" class="btn small secondary" id="btn-syl-add">+ ДОДАТИ ЗАНЯТТЯ</button>
+        </div>
+        <div id="syl-table-wrap" style="max-height:380px;overflow:auto;"></div>
+        <p class="error" id="syl-err"></p>
+      `,
+      async onPrimaryClick(m) {
+        const rows = [...m.querySelectorAll('.syl-row')].map((tr, idx) => ({
+          discipline_id: disc.id,
+          lesson_number: idx + 1,
+          module_name: tr.querySelector('.syl-mod').value.trim() || 'Модуль 1',
+          topic_title: tr.querySelector('.syl-topic').value.trim() || `Заняття № ${idx + 1}`,
+          hours: Number(tr.querySelector('.syl-hrs').value) || 2,
+          moodle_activity: tr.querySelector('.syl-act').value.trim() || 'Практикум'
+        }));
+
+        const old = syllabusRows.filter(r => Number(r.discipline_id) === Number(disc.id));
+        for (const o of old) {
+          await deleteRow('discipline_syllabus', o.id);
+        }
+        for (const r of rows) {
+          await insertRow('discipline_syllabus', r);
+        }
+        await logAudit('SAVE_SYLLABUS', disc.id, `Збережено сітку занять (${rows.length} занять) для «${disc.subject_name}»`);
+        statusNotice = `Збережено тематичний план (${rows.length} занять) для «${disc.subject_name}».`;
+        await loadData();
+        draw();
+      }
+    });
+
+    const renderSylTable = () => {
+      const wrap = modal.querySelector('#syl-table-wrap');
+      wrap.innerHTML = `
+        <table>
+          <thead><tr><th style="width:46px;">№</th><th style="width:130px;">Модуль</th><th>Тема заняття</th><th style="width:70px;">Год.</th><th style="width:165px;">Moodle-активність</th><th style="width:42px;"></th></tr></thead>
+          <tbody>
+            ${items.map((it, i) => `
+              <tr class="syl-row">
+                <td style="text-align:center;">${i + 1}</td>
+                <td><input class="syl-mod" value="${escapeHtml(it.module_name)}" style="width:100%;"></td>
+                <td><input class="syl-topic" value="${escapeHtml(it.topic_title)}" style="width:100%;"></td>
+                <td><input type="number" class="syl-hrs" value="${it.hours}" style="width:100%;"></td>
+                <td><input class="syl-act" value="${escapeHtml(it.moodle_activity)}" style="width:100%;"></td>
+                <td style="text-align:center;"><button type="button" class="btn small secondary syl-del" data-i="${i}">✕</button></td>
+              </tr>`).join('') || '<tr><td colspan="6" style="text-align:center;">Сітка порожня. Натисніть «АВТОГЕНЕРАЦІЯ СІТКИ».</td></tr>'}
+          </tbody>
+        </table>`;
+      wrap.querySelectorAll('.syl-del').forEach(btn => {
+        btn.addEventListener('click', () => {
+          items.splice(Number(btn.dataset.i), 1);
+          renderSylTable();
+        });
+      });
+    };
+
+    renderSylTable();
+
+    modal.querySelector('#btn-syl-autogen').addEventListener('click', () => {
+      const generated = [];
+      for (let i = 1; i <= defaultLessons; i++) {
+        const ratio = i / defaultLessons;
+        const mod = ratio <= 0.35 ? 'Модуль 1' : ratio <= 0.7 ? 'Модуль 2' : ratio <= 0.92 ? 'Модуль 3' : 'Підсумковий контроль';
+        const act = i % 5 === 0 ? 'Тест самоконтролю' : i === defaultLessons ? 'Пробний НМТ' : i % 2 === 1 ? 'Лекція-презентація' : 'Практикум';
+        generated.push({
+          lesson_number: i,
+          module_name: mod,
+          topic_title: `${disc.subject_name} — тема ${i} (${mod})`,
+          hours: 2,
+          moodle_activity: act
+        });
+      }
+      items = generated;
+      renderSylTable();
+    });
+
+    modal.querySelector('#btn-syl-add').addEventListener('click', () => {
+      items.push({
+        lesson_number: items.length + 1,
+        module_name: 'Модуль 1',
+        topic_title: '',
+        hours: 2,
+        moodle_activity: 'Практикум'
+      });
+      renderSylTable();
+    });
+  }
+
+  async function bindMoodleTemplate(disc) {
+    const codeSuffix = String(disc.discipline_code || `D${disc.id}`).replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
+    const courseCode = `MDL-PV-${codeSuffix}-2027`;
+    const courseUrl = disc.moodle_course_url || `https://moodle.knute.edu.ua/course/view.php?idnumber=${courseCode}`;
+
+    await updateRow('disciplines', disc.id, {
+      moodle_course_code: courseCode,
+      moodle_course_url: courseUrl,
+      moodle_status: 'Атестовано'
+    });
+    await logAudit('BIND_MOODLE_TEMPLATE', disc.id, `Прив'язано шаблон курсу Moodle ${courseCode} для «${disc.subject_name}»`);
+    statusNotice = `Курс Moodle ${courseCode} прив’язано та атестовано.`;
+    await loadData();
+    draw();
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Специфікація курсу Moodle — ${escapeHtml(courseCode)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 18mm; }
+    body { font-family: "Times New Roman", serif; font-size: 11.5pt; color: #000; }
+    h2 { text-align: center; text-transform: uppercase; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+    th, td { border: 1px solid #000; padding: 6px; text-align: left; }
+    th { background: #f2f2f2; }
+  </style>
+</head>
+<body>
+  <h2>Специфікація електронного навчального курсу (Moodle)</h2>
+  <p><b>Дисципліна:</b> ${escapeHtml(disc.subject_name)} &nbsp;|&nbsp; <b>Код курсу:</b> <b>${escapeHtml(courseCode)}</b></p>
+  <p><b>URL:</b> ${escapeHtml(courseUrl)} &nbsp;|&nbsp; <b>Статус ЕНК:</b> Атестовано</p>
+  <table>
+    <tr><th>Розділ курсу</th><th>Зміст та активності</th></tr>
+    <tr><td>Розділ 1. Вступ та нормативні матеріали</td><td>Силабус, інструкція з роботи в Moodle, розклад занять</td></tr>
+    <tr><td>Розділ 2. Модулі 1–3 (аудиторні та СРС)</td><td>Лекції-презентації, практикуми, банки тестових завдань</td></tr>
+    <tr><td>Розділ 3. Підсумкове оцінювання</td><td>Вагова формула: ${escapeHtml(disc.current_weight ?? 60)}% поточний контроль / ${escapeHtml(disc.exam_weight ?? 40)}% підсумковий тест</td></tr>
+  </table>
+</body>
+</html>`;
+    openDocExportWindow(`Moodle_${courseCode}`, html, `Специфікація_Moodle_${courseCode}`);
+  }
+
+  function openAssignTeacherModal(selectedRows) {
+    openModal({
+      title: `Призначити викладача / кафедру (${selectedRows.length} дисциплін)`,
+      primaryBtnText: 'ПРИЗНАЧИТИ',
+      bodyHtml: `
+        <label class="field">Кафедра *<input name="department_name" placeholder="Кафедра вищої математики та інформатики"></label>
+        <label class="field">Відповідальний викладач *<input name="teacher_name" placeholder="ПІБ викладача"></label>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const dept = m.querySelector('[name="department_name"]').value.trim();
+        const teacher = m.querySelector('[name="teacher_name"]').value.trim();
+        if (!dept || !teacher) {
+          m.querySelector('.error').textContent = 'Вкажіть кафедру та ПІБ викладача.';
+          return false;
+        }
+        for (const d of selectedRows) {
+          await updateRow('disciplines', d.id, {
+            department_name: dept,
+            teacher_dept: dept,
+            teacher_name: teacher
+          });
+          await logAudit('ASSIGN_TEACHER_DISC', d.id, `Призначено ${teacher} (${dept}) для «${d.subject_name}»`);
+        }
+        statusNotice = `Оновлено викладача та кафедру для ${selectedRows.length} дисциплін.`;
+        await loadData();
+        draw();
+      }
+    });
+  }
+
+  function exportDisciplinesCsv(rowsToExport, planMap) {
+    const safeCsv = val => `="${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = ['ID', 'Код', 'Назва дисципліни', 'Тип компонента', 'Освітня програма', 'Ауд. год.', 'СРС (год.)', 'Кафедра', 'Викладач', 'Код Moodle', 'Статус ЕНК'];
+    const lines = [headers.join(';')];
+    for (const r of rowsToExport) {
+      lines.push([
+        r.id,
+        safeCsv(r.discipline_code || ''),
+        `"${String(r.subject_name || '').replace(/"/g, '""')}"`,
+        `"${String(getDisciplineComponentKind(r)).replace(/"/g, '""')}"`,
+        `"${String(planMap.get(Number(r.study_plan_id)) || '—').replace(/"/g, '""')}"`,
+        getDisciplineAuditoryHours(r),
+        Number(r.self_study_hours || 0),
+        `"${String(r.department_name || r.teacher_dept || '').replace(/"/g, '""')}"`,
+        `"${String(r.teacher_name || '').replace(/"/g, '""')}"`,
+        safeCsv(r.moodle_course_code || ''),
+        `"${String(r.moodle_status || 'Не створено').replace(/"/g, '""')}"`
+      ].join(';'));
+    }
+    const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Реєстр_дисциплін_ЄДЕБО_${formatDateUA(new Date().toISOString())}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    statusNotice = `Експортовано ${rowsToExport.length} дисциплін у CSV.`;
+    draw();
+  }
+
+  function draw() {
+    const planMap = new Map(plans.map(p => [Number(p.id), p.plan_name]));
+    const q = searchQuery.trim().toLowerCase();
+
+    const filteredByPlanAndSearch = disciplines.filter(d => {
+      if (selectedPlanId !== 'ALL' && Number(d.study_plan_id) !== Number(selectedPlanId)) return false;
+      if (!q) return true;
+      const hay = `${d.id} ${d.discipline_code || ''} ${d.subject_name || ''} ${d.department_name || d.teacher_dept || ''} ${d.teacher_name || ''} ${d.moodle_course_code || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+
+    const steps = DISC_STEPS.map((label, i) => ({
+      label,
+      count: i === 0 ? filteredByPlanAndSearch.length
+        : filteredByPlanAndSearch.filter(d => getDisciplineComponentKind(d) === DISC_STEPS[i]).length
+    }));
+
+    const rows = activeStep === 0
+      ? filteredByPlanAndSearch
+      : filteredByPlanAndSearch.filter(d => getDisciplineComponentKind(d) === DISC_STEPS[activeStep]);
+
+    const titleEl = document.createElement('h2');
+    titleEl.className = 'page-title';
+    titleEl.textContent = pageTitle;
+
+    const stepper = renderStepper(steps, activeStep, i => {
+      activeStep = i;
+      draw();
+    });
+
+    const planOpts = plans.map(p =>
+      `<option value="${escapeHtml(p.id)}" ${String(selectedPlanId) === String(p.id) ? 'selected' : ''}>${escapeHtml(p.plan_name)}</option>`
+    ).join('');
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'sg-toolbar';
+    toolbar.innerHTML = `
+      <div class="sg-filters">
+        <label>Освітня програма:
+          <select id="disc-plan-filter">
+            <option value="ALL" ${selectedPlanId === 'ALL' ? 'selected' : ''}>Усі освітні програми</option>
+            ${planOpts}
+          </select>
+        </label>
+        <input type="text" id="disc-search" placeholder="Пошук за кодом, предметом, кафедрою, викладачем або Moodle..." value="${escapeHtml(searchQuery)}">
+        ${statusNotice ? `<span class="badge-valid" style="font-size:11px;">${escapeHtml(statusNotice)}</span>` : ''}
+      </div>
+    `;
+
+    const table = renderEdeboTable({
+      title: pageTitle,
+      columns: [
+        { key: 'id', label: 'ID' },
+        { key: 'discipline_code', label: 'Код', render: r => escapeHtml(r.discipline_code || '—') },
+        { key: 'subject_name', label: 'Назва дисципліни / компонента', render: r =>
+          `<b>${escapeHtml(r.subject_name)}</b>${r.elective_lang_detail ? ` <span class="sg-tag">(${escapeHtml(r.elective_lang_detail)})</span>` : ''}` },
+        { key: '_kind', label: 'Тип компонента', render: r => escapeHtml(getDisciplineComponentKind(r)) },
+        { key: 'study_plan_id', label: 'Освітня програма', render: r => escapeHtml(planMap.get(Number(r.study_plan_id)) || '—') },
+        { key: '_hours', label: 'Години (Ауд. = Лекц. + Практ. / Сам.)', render: r => {
+          const aud = getDisciplineAuditoryHours(r);
+          const lec = Number(r.lecture_hours || 0);
+          const prac = Number(r.practice_hours || 0);
+          const self = Number(r.self_study_hours || 0);
+          const isNmt = getDisciplineComponentKind(r).includes('предмет (НМТ)');
+          const okBadge = isNmt
+            ? (aud >= MIN_HOURS_PER_SUBJECT ? '<span class="badge-valid">✓</span>' : '<span class="badge-invalid">!</span>')
+            : '';
+          return `${okBadge} <b>${aud} год.</b> (${lec}+${prac}) / СРС: ${self}`;
+        }},
+        { key: '_teacher', label: 'Кафедра / Викладач', render: r =>
+          `${escapeHtml(r.department_name || r.teacher_dept || '—')} / ${escapeHtml(r.teacher_name || '—')}` },
+        { key: 'moodle_course_code', label: 'Курс Moodle (Код / Статус ЕНК)', render: r => {
+          const st = r.moodle_status || 'Не створено';
+          const cls = st === 'Атестовано' ? 'badge-valid' : st === 'Наповнюється' ? 'badge-pending' : 'badge-invalid';
+          return `${escapeHtml(r.moodle_course_code || '—')} <span class="${cls}">[${escapeHtml(st)}]</span>`;
+        }},
+        { key: '_eval', label: 'Оцінювання (Поточ. / Підсум.)', render: r => {
+          const cw = Number(r.current_weight ?? 60);
+          const ew = Number(r.exam_weight ?? (100 - cw));
+          const ctrl = (r.control_type || '').includes('Залік') ? 'Залік' : 'Екзамен 100–200';
+          return `${cw}% / ${ew}% • ${escapeHtml(ctrl)}`;
+        }}
+      ],
+      rows,
+      hideInactive,
+      onToggleInactive: v => { hideInactive = v; draw(); },
+      actions: [
+        { label: 'Додати навчальну дисципліну / компонент', min: 0, onClick: () => openDisciplineFormModal() },
+        { label: 'Редагувати картку дисципліни', min: 1, max: 1, onClick: ([r]) => openDisciplineFormModal(r) },
+        { label: 'Конструктор тематичного плану (Сітка занять 90+ год.)', min: 1, max: 1, onClick: ([r]) => openSyllabusModal(r) },
+        { label: 'Згенерувати / Прив\'язати шаблон курсу Moodle', min: 1, max: 1, onClick: ([r]) => bindMoodleTemplate(r) },
+        { label: 'Призначити викладача / кафедру', min: 1, onClick: sel => openAssignTeacherModal(sel) },
+        { label: 'Експорт переліку дисциплін у CSV (протокол ЄДЕБО)', min: 0, onClick: sel => exportDisciplinesCsv(sel.length ? sel : rows, planMap) }
+      ]
+    });
+
+    workspace.replaceChildren(titleEl, stepper, toolbar, table);
+
+    toolbar.querySelector('#disc-plan-filter').addEventListener('change', e => {
+      selectedPlanId = e.target.value;
+      draw();
+    });
+
+    const searchInp = toolbar.querySelector('#disc-search');
+    searchInp.addEventListener('input', e => {
+      searchQuery = e.target.value;
+      const pos = searchInp.selectionStart;
+      draw();
+      const next = workspace.querySelector('#disc-search');
+      if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+    });
+  }
+
+  await loadData();
+  draw();
 }
