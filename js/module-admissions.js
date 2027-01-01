@@ -966,10 +966,6 @@ export async function renderAdmissionsModule(workspace, route) {
   draw();
 }
 
-/**
- * Повноцінний модуль «Контракти та оплата» (#contracts)
- * із 6-етапним життєвим циклом договору, контролем оплат та грантів (Постанова КМУ № 1628).
- */
 export async function renderContractsModule(workspace) {
   const pageTitle = 'Контракти та оплата';
   let apps = [];
