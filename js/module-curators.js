@@ -1778,19 +1778,6 @@ export async function renderJournalModule(workspace) {
     }
     return 90;
   }
-    } else if (group?.elective_subject) {
-      const subj = formatAppSubject(group);
-      if (subj && !list.includes(subj)) list.push(subj);
-    }
-
-    // Додаємо предмети, які вже є в attendance_records для цієї групи
-    for (const r of allAttendance) {
-      if (r.group_code === group?.group_code && r.subject_name && !list.includes(r.subject_name)) {
-        list.push(r.subject_name);
-      }
-    }
-    return list;
-  }
 
   function getCuratorForGroup(groupCode) {
     return assignments.find(a => a.group_code === groupCode && a.is_active === true) || null;
