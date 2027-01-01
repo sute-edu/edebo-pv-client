@@ -2346,16 +2346,6 @@ export async function renderJournalModule(workspace) {
             <div><b>${stSubj.attendedHours} / ${reqHours} год.</b></div>
             <div class="jrn-progress"><span style="width:${dynamicProgressPct}%;"></span></div>
           </td>
-          <td class="jrn-col-name">
-            <button type="button" class="person-link" data-person-id="${escapeHtml(s.person_id)}">${escapeHtml(personName(p))}</button>
-            ${inactiveTag}
-            ${renderTenDayBadge(s)}
-          </td>
-          ${cellsHtml}
-          <td class="jrn-col-sum">
-            <div><b>${stSubj.attendedHours} / 90 год.</b></div>
-            <div class="jrn-progress"><span style="width:${progressPct}%;"></span></div>
-          </td>
           <td class="jrn-col-sum"><b>${stSubj.absentHours}</b></td>
           <td class="jrn-col-sum">${stSubj.sickHours}</td>
           <td class="jrn-col-sum">
