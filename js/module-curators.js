@@ -20,6 +20,7 @@ const COURSES = [
 ];
 
 const DEFAULT_SENIOR_CURATOR = 'Ісіков Ярослав Андрійович';
+const BASE_SUBJECTS = ['Українська мова', 'Математика', 'Історія України'];
 
 function personName(p) {
   return p ? [p.last_name, p.first_name, p.middle_name].filter(Boolean).join(' ') : '—';
@@ -39,6 +40,31 @@ function formatDateUA(dateStr) {
   return `${dd}.${mm}.${yyyy}`;
 }
 
+function formatShortDateUA(isoDate) {
+  if (!isoDate) return '—';
+  const parts = String(isoDate).split('-');
+  if (parts.length === 3) return `${parts[2]}.${parts[1]}`;
+  return formatDateUA(isoDate);
+}
+
+function calcDaysSince(dateStr) {
+  if (!dateStr) return 0;
+  const start = new Date(dateStr);
+  if (Number.isNaN(start.getTime())) return 0;
+  start.setHours(0, 0, 0, 0);
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  return Math.max(0, Math.floor((now - start) / 86400000));
+}
+
+function formatAppSubject(app) {
+  if (!app || !app.elective_subject) return '';
+  if (app.elective_subject === 'Іноземна мова' && app.elective_lang_detail) {
+    return `${app.elective_subject} (${app.elective_lang_detail})`;
+  }
+  return app.elective_subject;
+}
+
 async function logAudit(actionType, recordId, newValue) {
   try {
     await insertRow('audit_logs', {
@@ -51,6 +77,23 @@ async function logAudit(actionType, recordId, newValue) {
     });
   } catch {
     // Журнал аудиту не блокує основну операцію
+  }
+}
+
+async function addStatusHistory(payload) {
+  try {
+    await insertRow('student_status_history', {
+      student_id: payload.student_id,
+      status: payload.status,
+      event_date: payload.event_date || new Date().toISOString().slice(0, 10),
+      order_number: payload.order_number || null,
+      order_date: payload.order_date || null,
+      reason: payload.reason || null,
+      notes: payload.notes || null,
+      created_by: DEFAULT_SENIOR_CURATOR
+    });
+  } catch {
+    // Журнал історії статусів не блокує основну операцію
   }
 }
 
@@ -1596,14 +1639,854 @@ export async function renderCuratorScheduleModule(workspace) {
 }
 
 /**
- * Базова заглушка для маршруту #journal (буде деталізовано наступним кроком).
+ * Підмодуль 3. «Журнал відвідуваності та успішності» (#journal)
+ * Інтерактивна матриця відвідуваності по групах та предметах із прямим збереженням у attendance_records,
+ * автоматичним зняттям 10-денного контролю та генерацією 3 документів за ДСТУ 4163:2020.
  */
 export async function renderJournalModule(workspace) {
-  const selectedGroup = sessionStorage.getItem('selected_journal_group') || '— не обрано';
-  workspace.innerHTML = `
-    <h2 class="page-title">Журнал відвідуваності та успішності</h2>
-    <div class="info-note" style="margin:6px 0;">
-      Обрана група: <b>${escapeHtml(selectedGroup)}</b>. Модуль журналу перебуває на етапі підключення.
+  const pageTitle = 'Журнал відвідуваності та успішності';
+  const UA_MONTHS = [
+    'Січень', 'Лютий', 'Березень', 'Квітень', 'Травень', 'Червень',
+    'Липень', 'Серпень', 'Вересень', 'Жовтень', 'Листопад', 'Грудень'
+  ];
+  const HOURS_PER_LESSON = 2;
+
+  const now = new Date();
+  let selectedMonth = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  let selectedGroupCode = '';
+  let selectedSubject = BASE_SUBJECTS[0];
+  let selectedStudentId = null;
+  let statusNotice = '';
+
+  let groups = [];
+  let assignments = [];
+  let students = [];
+  let persons = [];
+  let apps = [];
+  let allAttendance = [];
+  const sessionDatesByKey = new Map(); // `${groupCode}|${subject}` -> Set<isoDate>
+
+  async function loadData() {
+    const [gData, aData, sRes, pRes, appRes, attRes] = await Promise.all([
+      safeFetchTable('study_groups', 'group_code', true),
+      safeFetchTable('curator_assignments', 'id', false),
+      supabase.from('students_pv').select('*').order('id', { ascending: true }),
+      supabase.from('physical_persons').select('*').order('last_name'),
+      supabase.from('applications').select('*'),
+      safeFetchTable('attendance_records', 'lesson_date', true)
+    ]);
+    groups = gData;
+    assignments = aData;
+    students = sRes.data || [];
+    persons = pRes.data || [];
+    apps = appRes.data || [];
+    allAttendance = attRes;
+
+    const storedGroup = sessionStorage.getItem('selected_journal_group');
+    if (storedGroup && groups.some(g => g.group_code === storedGroup)) {
+      selectedGroupCode = storedGroup;
+    } else if (!selectedGroupCode || !groups.some(g => g.group_code === selectedGroupCode)) {
+      selectedGroupCode = groups[0]?.group_code || '';
+    }
+  }
+
+  function getGroupStudents(groupCode) {
+    const pMap = new Map(persons.map(p => [Number(p.id), p]));
+    return students
+      .filter(s => s.group_code === groupCode)
+      .sort((a, b) => {
+        const aActive = a.status === 'Навчається' ? 0 : 1;
+        const bActive = b.status === 'Навчається' ? 0 : 1;
+        if (aActive !== bActive) return aActive - bActive;
+        const aName = personName(pMap.get(Number(a.person_id)));
+        const bName = personName(pMap.get(Number(b.person_id)));
+        return aName.localeCompare(bName, 'uk');
+      });
+  }
+
+  function getGroupSubjects(group) {
+    const list = [...BASE_SUBJECTS];
+    const gStudents = students.filter(s => s.group_code === group?.group_code);
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+
+    if (group?.is_interdisciplinary_stream) {
+      for (const s of gStudents) {
+        const subj = formatAppSubject(appMap.get(Number(s.application_id)));
+        if (subj && !list.includes(subj)) list.push(subj);
+      }
+    } else if (group?.elective_subject) {
+      const subj = formatAppSubject(group);
+      if (subj && !list.includes(subj)) list.push(subj);
+    }
+
+    // Додаємо предмети, які вже є в attendance_records для цієї групи
+    for (const r of allAttendance) {
+      if (r.group_code === group?.group_code && r.subject_name && !list.includes(r.subject_name)) {
+        list.push(r.subject_name);
+      }
+    }
+    return list;
+  }
+
+  function getCuratorForGroup(groupCode) {
+    return assignments.find(a => a.group_code === groupCode && a.is_active === true) || null;
+  }
+
+  function getSessionDatesKey(groupCode, subject) {
+    return `${groupCode}|${subject}`;
+  }
+
+  function getMonthDates(groupCode, subject, ym) {
+    const set = new Set(sessionDatesByKey.get(getSessionDatesKey(groupCode, subject)) || []);
+    for (const r of allAttendance) {
+      if (r.group_code === groupCode && r.subject_name === subject && String(r.lesson_date || '').startsWith(ym)) {
+        set.add(r.lesson_date);
+      }
+    }
+    return [...set].sort((a, b) => String(a).localeCompare(String(b)));
+  }
+
+  function computeStudentStats(studentId, groupCode, subjectFilter = null) {
+    const rows = allAttendance
+      .filter(r => Number(r.student_id) === Number(studentId) && (!groupCode || r.group_code === groupCode))
+      .sort((a, b) => String(a.lesson_date).localeCompare(String(b.lesson_date)));
+
+    const scoped = subjectFilter ? rows.filter(r => r.subject_name === subjectFilter) : rows;
+
+    let attendedHours = 0;
+    let absentHours = 0;
+    let sickHours = 0;
+    let streakAbsent = 0;
+    let maxStreakAbsent = 0;
+
+    for (const r of scoped) {
+      const hrs = Number(r.academic_hours) || HOURS_PER_LESSON;
+      if (r.status === 'Я') {
+        attendedHours += hrs;
+        streakAbsent = 0;
+      } else if (r.status === 'Н/Я') {
+        absentHours += hrs;
+        streakAbsent++;
+        if (streakAbsent > maxStreakAbsent) maxStreakAbsent = streakAbsent;
+      } else if (r.status === 'ХВ') {
+        sickHours += hrs;
+        streakAbsent = 0;
+      }
+    }
+
+    const denom = attendedHours + absentHours;
+    const attendancePct = denom > 0 ? Math.round((attendedHours / denom) * 100) : null;
+    const isRisk = maxStreakAbsent >= 3 || (attendancePct !== null && attendancePct < 70);
+
+    return {
+      attendedHours,
+      absentHours,
+      sickHours,
+      maxStreakAbsent,
+      attendancePct,
+      isRisk,
+      allRows: rows
+    };
+  }
+
+  function renderTenDayBadge(student) {
+    if (student.status !== 'Навчається' || student.actual_attendance_started === true) return '';
+    const days = calcDaysSince(student.study_start_date);
+    if (days > 10) {
+      return `<span class="jrn-control-badge overdue">Порушено 10 дн. (подання на скасування)</span>`;
+    }
+    const left = Math.max(0, 10 - days);
+    return `<span class="jrn-control-badge pending">10-дн. контроль (залиш. ${left} дн.)</span>`;
+  }
+
+  function openAddLessonDatesModal(group, subject) {
+    const [yStr, mStr] = selectedMonth.split('-');
+    const year = Number(yStr) || now.getFullYear();
+    const month = Number(mStr) || (now.getMonth() + 1);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const defaultSingle = `${selectedMonth}-${String(Math.min(now.getDate(), daysInMonth)).padStart(2, '0')}`;
+
+    openModal({
+      title: `Додати дати занять — ${group.group_code} (${subject})`,
+      primaryBtnText: 'ДОДАТИ ДАТИ',
+      bodyHtml: `
+        <div class="card-section">
+          <div class="card-section-title">Варіант 1. Одне заняття</div>
+          <div class="card-section-body">
+            <label class="field">Дата заняття
+              <input type="date" name="single_date" value="${escapeHtml(defaultSingle)}">
+            </label>
+          </div>
+        </div>
+        <div class="card-section">
+          <div class="card-section-title">Варіант 2. Пакетне додавання за розкладом на ${escapeHtml(UA_MONTHS[month - 1])} ${year} р.</div>
+          <div class="card-section-body" style="display:flex;flex-wrap:wrap;gap:12px;">
+            <label class="checkbox-inline"><input type="checkbox" name="dow_1"> Пн</label>
+            <label class="checkbox-inline"><input type="checkbox" name="dow_2"> Вт</label>
+            <label class="checkbox-inline"><input type="checkbox" name="dow_3"> Ср</label>
+            <label class="checkbox-inline"><input type="checkbox" name="dow_4"> Чт</label>
+            <label class="checkbox-inline"><input type="checkbox" name="dow_5"> Пт</label>
+          </div>
+        </div>
+        <p class="error"></p>
+      `,
+      async onPrimaryClick(m) {
+        const singleDate = m.querySelector('[name="single_date"]').value;
+        const selectedDows = [1, 2, 3, 4, 5].filter(d => m.querySelector(`[name="dow_${d}"]`)?.checked);
+        const datesToAdd = new Set();
+
+        if (selectedDows.length > 0) {
+          for (let d = 1; d <= daysInMonth; d++) {
+            const dt = new Date(year, month - 1, d);
+            if (selectedDows.includes(dt.getDay())) {
+              datesToAdd.add(`${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+            }
+          }
+        } else if (singleDate) {
+          datesToAdd.add(singleDate);
+        }
+
+        if (datesToAdd.size === 0) {
+          m.querySelector('.error').textContent = 'Оберіть дату заняття або принаймні один день тижня.';
+          return false;
+        }
+
+        const key = getSessionDatesKey(group.group_code, subject);
+        if (!sessionDatesByKey.has(key)) sessionDatesByKey.set(key, new Set());
+        const targetSet = sessionDatesByKey.get(key);
+        datesToAdd.forEach(d => targetSet.add(d));
+
+        statusNotice = `Додано дат занять: ${datesToAdd.size} (${subject}, група ${group.group_code}).`;
+        draw();
+      }
+    });
+  }
+
+  async function confirmAttendanceStartIfNeeded(student, person, lessonDate) {
+    if (student.status !== 'Навчається' || student.actual_attendance_started === true) return false;
+    await updateRow('students_pv', student.id, {
+      actual_attendance_started: true,
+      attendance_started_date: lessonDate
+    });
+    student.actual_attendance_started = true;
+    student.attendance_started_date = lessonDate;
+
+    await addStatusHistory({
+      student_id: student.id,
+      status: 'Початок занять підтверджено',
+      event_date: lessonDate,
+      notes: 'Автоматично за першою відміткою «Я» у журналі куратора'
+    });
+    await logAudit(
+      'AUTO_CONFIRM_ATTENDANCE',
+      student.id,
+      `Слухача ${personName(person)} (ID ${student.id}) знято з 10-денного контролю за відміткою «Я» від ${formatDateUA(lessonDate)}`
+    );
+    return true;
+  }
+
+  function openReportModal(group, subject, monthMeta, pMap, appMap, curator) {
+    const gStudents = getGroupStudents(group.group_code);
+
+    openModal({
+      title: 'Доповідна записка — параметри формування',
+      primaryBtnText: 'СФОРМУВАТИ ДОКУМЕНТ (ДСТУ 4163:2020)',
+      wide: true,
+      bodyHtml: `
+        <div class="info-note">
+          Система автоматично проаналізує відвідуваність групи <b>${escapeHtml(group.group_code)}</b> по всіх предметах та виявить слухачів із перевищенням порогу <b>Н/Я</b> або простроченим 10-денним строком.
+        </div>
+        <label class="field">Поріг годин «Н/Я» для автоматичного включення
+          <input type="number" step="1" min="0" name="threshold_hours" value="12">
+        </label>
+        <label class="field">Проведена куратором профілактична робота
+          <input name="preventive_work" value="Проведено індивідуальні бесіди, надіслано повідомлення старості та законним представникам, здійснено контроль явки на заняття.">
+        </label>
+        <label class="field">Проєкт рішення
+          <select name="decision_draft">
+            <option value="винести попередження слухачу та встановити посилений кураторський контроль строком на 10 календарних днів">Винести попередження</option>
+            <option value="підготувати подання на відрахування за невиконання вимог освітньої програми">Підготувати подання на відрахування за невиконання вимог освітньої програми</option>
+            <option value="скасувати наказ про зарахування відповідно до п. 19 Порядку (Постанова КМУ № 1628) у зв'язку з непочатком навчання">Скасувати наказ за п. 19 Постанови № 1628</option>
+          </select>
+        </label>
+      `,
+      onPrimaryClick(m) {
+        const threshold = Number(m.querySelector('[name="threshold_hours"]').value) || 0;
+        const preventiveWork = m.querySelector('[name="preventive_work"]').value.trim() || '—';
+        const decisionDraft = m.querySelector('[name="decision_draft"]').value;
+
+        const violators = [];
+        for (const s of gStudents) {
+          const p = pMap.get(Number(s.person_id)) || {};
+          const app = appMap.get(Number(s.application_id)) || {};
+          const sRows = allAttendance.filter(r => Number(r.student_id) === Number(s.id) && r.group_code === group.group_code);
+          const totalAbsent = sRows.filter(r => r.status === 'Н/Я').reduce((acc, r) => acc + (Number(r.academic_hours) || HOURS_PER_LESSON), 0);
+          const hasAnyPresent = sRows.some(r => r.status === 'Я');
+          const overdue10 = s.status === 'Навчається' && s.actual_attendance_started !== true && !hasAnyPresent && calcDaysSince(s.study_start_date) > 10;
+
+          if (totalAbsent >= threshold || overdue10) {
+            const bySubject = new Map();
+            for (const r of sRows.filter(x => x.status === 'Н/Я')) {
+              const subj = r.subject_name || '—';
+              if (!bySubject.has(subj)) bySubject.set(subj, { hours: 0, dates: [] });
+              const entry = bySubject.get(subj);
+              entry.hours += Number(r.academic_hours) || HOURS_PER_LESSON;
+              entry.dates.push(formatShortDateUA(r.lesson_date));
+            }
+            const subjSummary = [...bySubject.entries()].map(([subj, info]) =>
+              `${escapeHtml(subj)}: <b>${info.hours} год.</b> (${escapeHtml(info.dates.join(', '))})`
+            ).join('<br>') || (overdue10 ? 'Не приступив до занять (> 10 дн.)' : '—');
+
+            violators.push({
+              name: personName(p),
+              groupCode: group.group_code,
+              category: s.category_code || '—',
+              phone: p.phone || '—',
+              totalAbsent,
+              overdue10,
+              subjSummary,
+              dorm: app.needs_dormitory ? 'Так' : 'Ні'
+            });
+          }
+        }
+
+        const rowsHtml = violators.map((v, idx) => `
+          <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td><b>${escapeHtml(v.name)}</b><br><span style="font-size:9pt;">Кат. ${escapeHtml(v.category)}, тел.: ${escapeHtml(v.phone)}</span></td>
+            <td style="text-align:center;">${escapeHtml(v.groupCode)}</td>
+            <td style="text-align:center;"><b>${v.totalAbsent}</b>${v.overdue10 ? '<br><span style="color:#b71c1c;font-size:8.5pt;">10 дн. порушено</span>' : ''}</td>
+            <td>${v.subjSummary}</td>
+            <td style="text-align:center;">${escapeHtml(v.dorm)}</td>
+          </tr>`).join('') || '<tr><td colspan="6" style="text-align:center;">Порушень за заданим порогом не виявлено</td></tr>';
+
+        const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Доповідна записка — група ${escapeHtml(group.group_code)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 16mm 15mm 16mm 22mm; }
+    body { font-family: "Times New Roman", serif; font-size: 11.5pt; color: #000; margin: 0; padding: 0; background: #fff; line-height: 1.35; }
+    .page { width: 210mm; margin: 0 auto; padding: 16mm 15mm 16mm 22mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .header { text-align: center; font-weight: bold; margin-bottom: 16px; line-height: 1.25; }
+    .addressee { width: 58%; margin-left: auto; margin-bottom: 14px; font-size: 11pt; }
+    h2 { text-align: center; text-transform: uppercase; font-size: 13pt; margin: 12px 0; letter-spacing: 1px; }
+    table { width: 100%; border-collapse: collapse; font-size: 9.5pt; margin: 10px 0; }
+    th, td { border: 1px solid #000; padding: 4px 5px; vertical-align: top; }
+    th { background: #f2f2f2; text-align: center; }
+    .signs { margin-top: 28px; display: flex; justify-content: space-between; font-size: 11pt; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ<br>
+      ДЕРЖАВНИЙ ТОРГОВЕЛЬНО-ЕКОНОМІЧНИЙ УНІВЕРСИТЕТ<br>
+      Підготовче відділення «Відкритий шлях до вищої освіти»
     </div>
-  `;
+    <div class="addressee">
+      Завідувачу Підготовчого відділення<br>
+      «Відкритий шлях до вищої освіти» ДТЕУ<br>
+      від старшого куратора ${escapeHtml(DEFAULT_SENIOR_CURATOR)}<br>
+      та куратора групи ${escapeHtml(group.group_code)} (${escapeHtml(curator?.curator_full_name || '—')})
+    </div>
+    <h2>Доповідна записка</h2>
+    <p><b>Дата:</b> ${escapeHtml(formatDateUA(new Date().toISOString()))} &nbsp;|&nbsp; <b>Період аналізу:</b> ${escapeHtml(monthMeta.monthName)} ${monthMeta.year} р. &nbsp;|&nbsp; <b>Поріг Н/Я:</b> ${threshold} год.</p>
+    <p>Доводжу до Вашого відома про порушення навчальної дисципліни та систематичні пропуски занять без поважних причин (<b>Н/Я</b>) слухачами групи <b>${escapeHtml(group.group_code)}</b>:</p>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:28px;">№</th>
+          <th>ПІБ слухача, контакти</th>
+          <th>Група</th>
+          <th>Всього Н/Я</th>
+          <th>Пропуски по предметах та датах</th>
+          <th>Гуртожиток</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <p><b>Проведена куратором профілактична робота:</b> ${escapeHtml(preventiveWork)}</p>
+    <p><b>Пропоную:</b> ${escapeHtml(decisionDraft)}.</p>
+    <div class="signs">
+      <div>Куратор групи ______________ / ${escapeHtml(curator?.curator_full_name || '—')} /</div>
+      <div>Старший куратор ______________ / Ісіков Я. А. /</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+        openDocExportWindow(`Доповідна_записка_${group.group_code}`, html, `Доповідна_записка_${group.group_code}_${selectedMonth}`);
+      }
+    });
+  }
+
+  function printMonthlyAttendanceSheet(group, subject, monthMeta, pMap, curator) {
+    const gStudents = getGroupStudents(group.group_code);
+    const dates = getMonthDates(group.group_code, subject, selectedMonth);
+
+    const dateHeaders = dates.map(d => `<th style="font-size:8.5pt;padding:2px 3px;">${escapeHtml(formatShortDateUA(d))}</th>`).join('');
+    const rowsHtml = gStudents.map((s, idx) => {
+      const p = pMap.get(Number(s.person_id)) || {};
+      const stSubj = computeStudentStats(s.id, group.group_code, subject);
+      const stAll = computeStudentStats(s.id, group.group_code, null);
+
+      const cells = dates.map(d => {
+        const rec = allAttendance.find(r => Number(r.student_id) === Number(s.id) && r.subject_name === subject && r.lesson_date === d);
+        return `<td style="text-align:center;font-size:8.5pt;">${escapeHtml(rec?.status || '')}</td>`;
+      }).join('');
+
+      return `
+        <tr>
+          <td style="text-align:center;">${idx + 1}</td>
+          <td>${escapeHtml(personName(p))}${s.status !== 'Навчається' ? ` <span style="font-size:8pt;">[${escapeHtml(s.status)}]</span>` : ''}</td>
+          ${cells}
+          <td style="text-align:center;">${stSubj.attendedHours}</td>
+          <td style="text-align:center;">${stSubj.absentHours}</td>
+          <td style="text-align:center;">${stSubj.sickHours}</td>
+          <td style="text-align:center;">${stSubj.attendancePct !== null ? `${stSubj.attendancePct}%` : '—'}</td>
+          <td style="text-align:center;"><b>${stAll.attendedHours}</b> / ${stAll.absentHours}</td>
+        </tr>`;
+    }).join('') || `<tr><td colspan="${dates.length + 7}" style="text-align:center;">Слухачі відсутні</td></tr>`;
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Зведена відомість відвідуваності — ${escapeHtml(group.group_code)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 10mm; }
+    body { font-family: "Times New Roman", serif; font-size: 9.5pt; color: #000; margin: 0; padding: 0; background: #fff; }
+    .page { width: 297mm; margin: 0 auto; padding: 10mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .header { text-align: center; font-weight: bold; margin-bottom: 8px; line-height: 1.25; }
+    h2 { text-align: center; text-transform: uppercase; font-size: 12pt; margin: 6px 0 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 8.5pt; }
+    th, td { border: 1px solid #000; padding: 3px 4px; }
+    th { background: #f2f2f2; text-align: center; }
+    .signs { margin-top: 24px; display: flex; justify-content: space-between; font-size: 10pt; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ<br>
+      ДЕРЖАВНИЙ ТОРГОВЕЛЬНО-ЕКОНОМІЧНИЙ УНІВЕРСИТЕТ<br>
+      Підготовче відділення «Відкритий шлях до вищої освіти»
+    </div>
+    <h2>Зведена відомість обліку відвідуваності занять групи ${escapeHtml(group.group_code)}</h2>
+    <div style="margin-bottom:8px;font-size:9.5pt;">
+      <b>Дисципліна:</b> ${escapeHtml(subject)} &nbsp;|&nbsp; <b>Місяць:</b> ${escapeHtml(monthMeta.monthName)} ${monthMeta.year} р. &nbsp;|&nbsp; <b>Куратор:</b> ${escapeHtml(curator?.curator_full_name || '—')}
+    </div>
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24px;">№</th>
+          <th style="min-width:165px;">ПІБ слухача</th>
+          ${dateHeaders}
+          <th>Я (год)</th>
+          <th>Н/Я (год)</th>
+          <th>ХВ (год)</th>
+          <th>% відв.</th>
+          <th>Усього Я/Н/Я</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="signs">
+      <div>Куратор групи ______________ / ${escapeHtml(curator?.curator_full_name || '—')} /</div>
+      <div>Старший куратор ______________ / Ісіков Я. А. /</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow(`Відомість_відвідуваності_${group.group_code}`, html, `Відомість_відвідуваності_${group.group_code}_${selectedMonth}`);
+  }
+
+  function printStudentSupportCard(student, group, pMap, curator) {
+    const p = pMap.get(Number(student.person_id)) || {};
+    const statsAll = computeStudentStats(student.id, group.group_code, null);
+    const rowsHtml = statsAll.allRows.map((r, idx) => `
+      <tr>
+        <td style="text-align:center;">${idx + 1}</td>
+        <td style="text-align:center;">${escapeHtml(formatDateUA(r.lesson_date))}</td>
+        <td>${escapeHtml(r.subject_name || '—')}</td>
+        <td style="text-align:center;"><b>${escapeHtml(r.status || '—')}</b></td>
+        <td style="text-align:center;">${escapeHtml(r.academic_hours || HOURS_PER_LESSON)}</td>
+      </tr>`).join('') || '<tr><td colspan="5" style="text-align:center;">Записи відвідуваності відсутні</td></tr>';
+
+    const html = `<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <title>Картка індивідуального супроводу — ${escapeHtml(personName(p))}</title>
+  <style>
+    @page { size: A4 portrait; margin: 16mm; }
+    body { font-family: "Times New Roman", serif; font-size: 11pt; color: #000; margin: 0; padding: 0; background: #fff; line-height: 1.35; }
+    .page { width: 210mm; margin: 0 auto; padding: 16mm; box-sizing: border-box; }
+    @media print { .page { width: auto; padding: 0; margin: 0; } .no-print { display: none !important; } }
+    .header { text-align: center; font-weight: bold; margin-bottom: 12px; }
+    h2 { text-align: center; text-transform: uppercase; font-size: 13pt; margin: 10px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 10pt; margin: 10px 0; }
+    th, td { border: 1px solid #000; padding: 4px 6px; }
+    th { background: #f2f2f2; }
+    .box { border: 1px solid #000; padding: 8px; min-height: 70px; margin-top: 8px; }
+    .signs { margin-top: 24px; display: flex; justify-content: space-between; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="header">
+      ДЕРЖАВНИЙ ТОРГОВЕЛЬНО-ЕКОНОМІЧНИЙ УНІВЕРСИТЕТ<br>
+      Підготовче відділення «Відкритий шлях до вищої освіти»
+    </div>
+    <h2>Картка індивідуального супроводу слухача групи ризику</h2>
+    <p><b>ПІБ слухача:</b> ${escapeHtml(personName(p))} &nbsp;|&nbsp; <b>Група:</b> ${escapeHtml(group.group_code)} &nbsp;|&nbsp; <b>Телефон:</b> ${escapeHtml(p.phone || '—')}</p>
+    <p><b>Статус:</b> ${escapeHtml(student.status || '—')} &nbsp;|&nbsp; <b>10-денний контроль:</b> ${student.actual_attendance_started ? 'Знято' : 'На контролі'} &nbsp;|&nbsp; <b>Відвідуваність:</b> ${statsAll.attendancePct !== null ? `${statsAll.attendancePct}%` : '—'} (Я: ${statsAll.attendedHours} год., Н/Я: ${statsAll.absentHours} год., ХВ: ${statsAll.sickHours} год.)</p>
+    <table>
+      <thead><tr><th>№</th><th>Дата</th><th>Дисципліна</th><th>Відмітка</th><th>Годин</th></tr></thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <p><b>Фіксація бесіди куратора зі слухачем / законними представниками:</b></p>
+    <div class="box">Дата бесіди: ______________ &nbsp; Присутні: ___________________________<br>Короткий зміст та домовленості: ______________________________________</div>
+    <div class="signs">
+      <div>Куратор ______________ / ${escapeHtml(curator?.curator_full_name || '—')} /</div>
+      <div>Старший куратор ______________ / Ісіков Я. А. /</div>
+    </div>
+  </div>
+</body>
+</html>`;
+
+    openDocExportWindow(`Картка_супроводу_${p.last_name || student.id}`, html, `Картка_супроводу_${student.id}_${selectedMonth}`);
+  }
+
+  function draw() {
+    const [yStr, mStr] = selectedMonth.split('-');
+    const monthMeta = {
+      year: Number(yStr) || now.getFullYear(),
+      month: Number(mStr) || (now.getMonth() + 1),
+      monthName: UA_MONTHS[(Number(mStr) || (now.getMonth() + 1)) - 1] || ''
+    };
+
+    const currentGroup = groups.find(g => g.group_code === selectedGroupCode) || null;
+    const subjects = currentGroup ? getGroupSubjects(currentGroup) : BASE_SUBJECTS;
+    if (!subjects.includes(selectedSubject)) {
+      selectedSubject = subjects[0] || BASE_SUBJECTS[0];
+    }
+
+    const curator = currentGroup ? getCuratorForGroup(currentGroup.group_code) : null;
+    const gStudents = currentGroup ? getGroupStudents(currentGroup.group_code) : [];
+    const dates = currentGroup ? getMonthDates(currentGroup.group_code, selectedSubject, selectedMonth) : [];
+
+    const pMap = new Map(persons.map(p => [Number(p.id), p]));
+    const appMap = new Map(apps.map(a => [Number(a.id), a]));
+
+    const titleEl = document.createElement('h2');
+    titleEl.className = 'page-title';
+    titleEl.textContent = pageTitle;
+
+    const groupOpts = groups.map(g =>
+      `<option value="${escapeHtml(g.group_code)}" ${g.group_code === selectedGroupCode ? 'selected' : ''}>${escapeHtml(g.group_code)} — ${escapeHtml(g.group_name || '')}</option>`
+    ).join('');
+
+    const subjOpts = subjects.map(s =>
+      `<option value="${escapeHtml(s)}" ${s === selectedSubject ? 'selected' : ''}>${escapeHtml(s)}</option>`
+    ).join('');
+
+    const toolbar = document.createElement('div');
+    toolbar.className = 'sg-toolbar';
+    toolbar.innerHTML = `
+      <div class="sg-filters">
+        <label>Навчальна група:
+          <select id="jrn-group">${groupOpts || '<option value="">— групи відсутні —</option>'}</select>
+        </label>
+        <label>Навчальний предмет:
+          <select id="jrn-subject">${subjOpts}</select>
+        </label>
+        <label>Місяць:
+          <input type="month" id="jrn-month" value="${escapeHtml(selectedMonth)}" style="padding:3px 6px;border:1px solid #bdbdbd;background:#fff;">
+        </label>
+        <span class="sg-counter">
+          Куратор: <b>${escapeHtml(curator?.curator_full_name || '— не призначено')}</b>
+        </span>
+      </div>
+      <div class="sg-actions" style="display:flex;align-items:center;gap:8px;">
+        <button type="button" class="btn small" id="btn-jrn-add-dates" ${!currentGroup ? 'disabled' : ''}>+ ДОДАТИ ДАТУ ЗАНЯТТЯ</button>
+        ${statusNotice ? `<span class="badge-valid" style="font-size:11px;">${escapeHtml(statusNotice)}</span>` : ''}
+        <span class="spacer"></span>
+        <div class="actions">
+          <button type="button" class="btn-actions" id="btn-jrn-actions">Активні дії ⋮</button>
+          <div class="menu" id="jrn-menu" hidden>
+            <button type="button" data-doc="report" ${!currentGroup ? 'disabled' : ''}>Доповідна записка про порушення навчальної дисципліни та систематичні пропуски</button>
+            <button type="button" data-doc="sheet" ${!currentGroup ? 'disabled' : ''}>Зведена відомість обліку відвідуваності занять групи за місяць</button>
+            <button type="button" data-doc="card" ${!selectedStudentId ? 'disabled' : ''}>Картка індивідуального супроводу слухача групи ризику</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const dateHeadersHtml = dates.map(d => `
+      <th>
+        <div>${escapeHtml(formatShortDateUA(d))}</div>
+        <button type="button" class="btn small secondary jrn-fill-present" data-date="${escapeHtml(d)}" style="padding:1px 4px;font-size:9px;margin-top:2px;">✓ Всі Я</button>
+      </th>
+    `).join('');
+
+    const rowsHtml = gStudents.map(s => {
+      const p = pMap.get(Number(s.person_id)) || {};
+      const isActive = s.status === 'Навчається';
+      const isSelected = Number(selectedStudentId) === Number(s.id);
+      const stSubj = computeStudentStats(s.id, currentGroup.group_code, selectedSubject);
+
+      const cellsHtml = dates.map(d => {
+        const rec = allAttendance.find(r =>
+          Number(r.student_id) === Number(s.id) &&
+          r.subject_name === selectedSubject &&
+          r.lesson_date === d
+        );
+        const code = rec?.status || '';
+        const badgeClass = code === 'Я' ? 'jrn-badge-p'
+          : code === 'Н/Я' ? 'jrn-badge-a'
+          : code === 'ХВ' ? 'jrn-badge-s' : '';
+        const badgeHtml = code ? `<span class="${badgeClass}">${escapeHtml(code)}</span>` : '';
+        return `<td class="jrn-cell ${!isActive ? 'disabled' : ''}" data-stu-id="${escapeHtml(s.id)}" data-date="${escapeHtml(d)}">${badgeHtml}</td>`;
+      }).join('');
+
+      const progressPct = Math.min(100, Math.round((stSubj.attendedHours / 90) * 100));
+      const riskHtml = stSubj.isRisk
+        ? '<span class="jrn-risk-badge">Група ризику</span>'
+        : '<span class="badge-valid">Норма</span>';
+
+      const inactiveTag = !isActive
+        ? `<span style="color:#757575;font-size:10px;"> [${escapeHtml(s.status)}${s.status_date ? ` ${escapeHtml(formatDateUA(s.status_date))}` : ''}]</span>`
+        : '';
+
+      return `
+        <tr class="${!isActive ? 'inactive' : ''} ${isSelected ? 'selected' : ''} ${stSubj.isRisk && isActive ? 'jrn-row-risk' : ''}">
+          <td class="check-col">
+            <input type="checkbox" class="jrn-row-chk" data-stu-id="${escapeHtml(s.id)}" ${isSelected ? 'checked' : ''}>
+          </td>
+          <td class="jrn-col-name">
+            <button type="button" class="person-link" data-person-id="${escapeHtml(s.person_id)}">${escapeHtml(personName(p))}</button>
+            ${inactiveTag}
+            ${renderTenDayBadge(s)}
+          </td>
+          ${cellsHtml}
+          <td class="jrn-col-sum">
+            <div><b>${stSubj.attendedHours} / 90 год.</b></div>
+            <div class="jrn-progress"><span style="width:${progressPct}%;"></span></div>
+          </td>
+          <td class="jrn-col-sum"><b>${stSubj.absentHours}</b></td>
+          <td class="jrn-col-sum">${stSubj.sickHours}</td>
+          <td class="jrn-col-sum">
+            ${stSubj.attendancePct !== null ? `<b>${stSubj.attendancePct}%</b> ` : '— '}
+            ${riskHtml}
+          </td>
+        </tr>`;
+    }).join('') || `<tr><td colspan="${dates.length + 6}" style="text-align:center;padding:14px;">У вибраній групі слухачі відсутні.</td></tr>`;
+
+    const gridWrap = document.createElement('div');
+    gridWrap.className = 'sched-grid-wrap';
+    gridWrap.innerHTML = `
+      <table class="sched-table jrn-table">
+        <thead>
+          <tr>
+            <th class="check-col"></th>
+            <th class="sched-col-name">ПІБ слухача</th>
+            ${dateHeadersHtml}
+            <th class="sched-col-sum">Відвідано (Я, год.)</th>
+            <th class="sched-col-sum">Пропуски (Н/Я, год.)</th>
+            <th class="sched-col-sum">Хвороба (ХВ, год.)</th>
+            <th class="sched-col-sum">% відвідув. та Ризик</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    `;
+
+    workspace.replaceChildren(titleEl, toolbar, gridWrap);
+    bindPersonLinks(workspace, { onRefresh: async () => { await loadData(); draw(); } });
+
+    toolbar.querySelector('#jrn-group').addEventListener('change', e => {
+      selectedGroupCode = e.target.value;
+      sessionStorage.setItem('selected_journal_group', selectedGroupCode);
+      selectedStudentId = null;
+      statusNotice = '';
+      draw();
+    });
+
+    toolbar.querySelector('#jrn-subject').addEventListener('change', e => {
+      selectedSubject = e.target.value;
+      statusNotice = '';
+      draw();
+    });
+
+    toolbar.querySelector('#jrn-month').addEventListener('change', e => {
+      if (!e.target.value) return;
+      selectedMonth = e.target.value;
+      statusNotice = '';
+      draw();
+    });
+
+    toolbar.querySelector('#btn-jrn-add-dates')?.addEventListener('click', () => {
+      if (currentGroup) openAddLessonDatesModal(currentGroup, selectedSubject);
+    });
+
+    const menuBtn = toolbar.querySelector('#btn-jrn-actions');
+    const menu = toolbar.querySelector('#jrn-menu');
+    menuBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      menu.hidden = !menu.hidden;
+    });
+
+    menu.querySelectorAll('button[data-doc]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        menu.hidden = true;
+        if (!currentGroup) return;
+        const docType = btn.dataset.doc;
+        if (docType === 'report') {
+          openReportModal(currentGroup, selectedSubject, monthMeta, pMap, appMap, curator);
+        } else if (docType === 'sheet') {
+          printMonthlyAttendanceSheet(currentGroup, selectedSubject, monthMeta, pMap, curator);
+        } else if (docType === 'card') {
+          const st = gStudents.find(x => Number(x.id) === Number(selectedStudentId));
+          if (st) printStudentSupportCard(st, currentGroup, pMap, curator);
+        }
+      });
+    });
+
+    gridWrap.querySelectorAll('.jrn-row-chk').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const id = Number(chk.dataset.stuId);
+        selectedStudentId = chk.checked ? id : null;
+        draw();
+      });
+    });
+
+    gridWrap.querySelectorAll('.jrn-cell:not(.disabled)').forEach(td => {
+      td.addEventListener('click', async () => {
+        const stuId = Number(td.dataset.stuId);
+        const lessonDate = td.dataset.date;
+        const student = gStudents.find(s => Number(s.id) === stuId);
+        if (!student || student.status !== 'Навчається') return;
+
+        const existing = allAttendance.find(r =>
+          Number(r.student_id) === stuId &&
+          r.subject_name === selectedSubject &&
+          r.lesson_date === lessonDate
+        );
+
+        const cycle = ['', 'Я', 'Н/Я', 'ХВ'];
+        const nextCode = cycle[(cycle.indexOf(existing?.status || '') + 1) % cycle.length];
+
+        if (!nextCode) {
+          if (existing?.id) {
+            await supabase.from('attendance_records').delete().eq('id', existing.id);
+            allAttendance = allAttendance.filter(r => r.id !== existing.id);
+          }
+          statusNotice = '';
+          draw();
+          return;
+        }
+
+        const payload = {
+          student_id: stuId,
+          group_code: currentGroup.group_code,
+          subject_name: selectedSubject,
+          lesson_date: lessonDate,
+          status: nextCode,
+          academic_hours: HOURS_PER_LESSON
+        };
+
+        const { data: saved, error } = await supabase
+          .from('attendance_records')
+          .upsert(payload, { onConflict: 'student_id,subject_name,lesson_date' })
+          .select()
+          .single();
+        if (error) {
+          alert(`Помилка збереження відвідуваності: ${error.message}`);
+          return;
+        }
+
+        allAttendance = allAttendance.filter(r =>
+          !(Number(r.student_id) === stuId && r.subject_name === selectedSubject && r.lesson_date === lessonDate)
+        );
+        allAttendance.push(saved || payload);
+
+        if (nextCode === 'Я') {
+          const person = pMap.get(Number(student.person_id));
+          const released = await confirmAttendanceStartIfNeeded(student, person, lessonDate);
+          if (released) {
+            statusNotice = `Слухача ${personName(person)} знято з 10-денного контролю за відміткою «Я» (${formatDateUA(lessonDate)}).`;
+          }
+        }
+        draw();
+      });
+    });
+
+    gridWrap.querySelectorAll('.jrn-fill-present').forEach(btn => {
+      btn.addEventListener('click', async e => {
+        e.stopPropagation();
+        const lessonDate = btn.dataset.date;
+        if (!currentGroup) return;
+
+        const batch = [];
+        let releasedNames = [];
+        for (const student of gStudents) {
+          if (student.status !== 'Навчається') continue;
+          const existing = allAttendance.find(r =>
+            Number(r.student_id) === Number(student.id) &&
+            r.subject_name === selectedSubject &&
+            r.lesson_date === lessonDate
+          );
+          if (existing?.status) continue;
+          batch.push({
+            student_id: student.id,
+            group_code: currentGroup.group_code,
+            subject_name: selectedSubject,
+            lesson_date: lessonDate,
+            status: 'Я',
+            academic_hours: HOURS_PER_LESSON
+          });
+        }
+
+        if (batch.length === 0) return;
+
+        const { data: savedRows, error } = await supabase
+          .from('attendance_records')
+          .upsert(batch, { onConflict: 'student_id,subject_name,lesson_date' })
+          .select();
+        if (error) {
+          alert(`Помилка масового заповнення: ${error.message}`);
+          return;
+        }
+
+        for (const item of (savedRows || batch)) {
+          allAttendance = allAttendance.filter(r =>
+            !(Number(r.student_id) === Number(item.student_id) && r.subject_name === selectedSubject && r.lesson_date === lessonDate)
+          );
+          allAttendance.push(item);
+          const student = gStudents.find(s => Number(s.id) === Number(item.student_id));
+          if (student) {
+            const person = pMap.get(Number(student.person_id));
+            const released = await confirmAttendanceStartIfNeeded(student, person, lessonDate);
+            if (released) releasedNames.push(personName(person));
+          }
+        }
+
+        if (releasedNames.length > 0) {
+          statusNotice = `Знято з 10-денного контролю (${releasedNames.length}): ${releasedNames.join(', ')}.`;
+        } else {
+          statusNotice = `Виставлено «Я» для активних слухачів на ${formatShortDateUA(lessonDate)}.`;
+        }
+        draw();
+      });
+    });
+  }
+
+  await loadData();
+  draw();
 }
