@@ -209,3 +209,20 @@ background: #fafafa; border-bottom: 1px solid #e0e0e0; }
 .sched-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 5px 8px; background: #fafafa; border: 1px solid #e0e0e0; border-bottom: 0; font-size: 11px; color: #424242; }
 .sched-legend-item { display: inline-flex; align-items: center; gap: 4px; }
 .sched-legend-box { display: inline-block; width: 22px; text-align: center; padding: 1px 0; font-weight: 700; font-size: 10px; }
+
+/* --- Матриця журналу відвідуваності та успішності (#journal) --- */
+.jrn-table th { vertical-align: top; padding: 3px 4px; }
+.jrn-cell { width: 42px; min-width: 42px; text-align: center; cursor: pointer; padding: 2px; font-weight: 700; font-size: 11px; }
+.jrn-cell:hover:not(.disabled) { outline: 2px solid #00bcd4; outline-offset: -2px; }
+.jrn-cell.disabled { cursor: default; opacity: 0.55; }
+.jrn-badge-p { display: inline-block; padding: 1px 5px; background: #e8f5e9; color: #1b5e20; border: 1px solid #81c784; font-weight: 700; font-size: 10px; }
+.jrn-badge-a { display: inline-block; padding: 1px 5px; background: #ffebee; color: #b71c1c; border: 1px solid #e57373; font-weight: 700; font-size: 10px; }
+.jrn-badge-s { display: inline-block; padding: 1px 5px; background: #fff8e1; color: #e65100; border: 1px solid #ffd54f; font-weight: 700; font-size: 10px; }
+.jrn-row-risk td { outline: 1px solid #ef9a9a; background: #fff5f5; }
+.jrn-risk-badge { display: inline-block; padding: 1px 5px; background: #ffebee; color: #b71c1c; border: 1px solid #ef9a9a; font-weight: 700; font-size: 10px; }
+.jrn-control-badge { display: inline-block; margin-left: 4px; padding: 0 4px; font-size: 10px; font-weight: 700; border: 1px solid transparent; }
+.jrn-control-badge.pending { background: #fff8e1; color: #e65100; border-color: #ffd54f; }
+.jrn-control-badge.overdue { background: #ffebee; color: #b71c1c; border-color: #e57373; }
+.jrn-progress { width: 100%; height: 4px; background: #e0e0e0; margin-top: 2px; }
+.jrn-progress > span { display: block; height: 100%; background: #00bcd4; }
+.jrn-col-sum { min-width: 82px; white-space: normal; font-size: 11px; }
