@@ -6,13 +6,14 @@ import { renderStudentsModule, renderStudyGroupsModule, renderAttendanceControlM
 import { renderCuratorsModule, renderCuratorScheduleModule, renderJournalModule } from './module-curators.js';
 import { renderGrantsModule } from './module-grants.js';
 import { renderConsumerAidModule, renderDormCompensationModule } from './module-finances.js';
+import { renderStudyPlansModule, renderDisciplinesModule } from './module-courses.js';
 
 const MENU = [
   ['Фізичні особи', [['persons', 'Реєстр фізичних осіб'], ['privileged', 'Особи з пільговими категоріями (1–9)']]],
   ['Приймальна комісія ПВ', [['admissions', 'Заяви на вступ'], ['contracts', 'Контракти та оплата'], ['orders', 'Накази про зарахування']]],
-  ['Контингент слухачів', [['students', 'Картки слухачів 0 курсу'], ['study-groups', 'Формування навчальних груп (потоків)'], ['attendance-control', 'Контроль 10-денного строку початку навчання']]],
+  ['Контингент слухачів', [['students', 'Картки слухачів 0 курсу'], ['study-groups', 'Формування навчальних груп'], ['attendance-control', 'Контроль початку навчання']]],
   ['Гранти та фінанси (ПФВ)', [['grants', 'Державні гранти (Сертифікати Дії)'], ['consumer-aid', 'Споживча допомога'], ['dorm-compensation', 'Компенсація проживання в гуртожитку']]],
-  ['Конструктор курсів', [['study-plans', 'Освітні програми (3–6 міс.)'], ['disciplines', 'Навчальні дисципліни (90+ год)']]],
+  ['Конструктор курсів', [['study-plans', 'Освітні програми'], ['disciplines', 'Навчальні дисципліни']]],
   ['Кураторський кабінет', [['curators', 'Закріплення кураторів груп'], ['curator-schedule', 'Графік чергувань та кураторських годин'], ['journal', 'Журнал відвідуваності та успішності']]],
   ['Атестація та свідоцтва', [['exams', 'Відомості випускних екзаменів'], ['certificates', 'Замовлення свідоцтв про закінчення ПВ']]],
   ['Адміністрування', [['directories', 'Довідники Постанови № 1628'], ['export', 'Експорт даних до ЄДЕБО / МОН'], ['audit', 'Журнал аудиту та КЕП']]]
@@ -167,6 +168,10 @@ async function router() {
       await renderConsumerAidModule(workspace);
     } else if (route === 'dorm-compensation') {
       await renderDormCompensationModule(workspace);
+    } else if (route === 'study-plans') {
+      await renderStudyPlansModule(workspace);
+    } else if (route === 'disciplines') {
+      await renderDisciplinesModule(workspace);
     } else {
       renderPage(...item);
     }
